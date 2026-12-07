@@ -323,8 +323,8 @@ func TestConnectARLimits(t *testing.T) {
 	if _, err := p.connect(c1); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, 5*time.Second, "rerun states", func() bool { return len(h.states(c1.AR.ARUUID)) >= 6 })
-	if got := h.states(c1.AR.ARUUID); got[4] != ARStateClosed || got[5] != ARStateParameterizing {
+	eventually(t, 5*time.Second, "rerun states", func() bool { return len(noWaitData(h.states(c1.AR.ARUUID))) >= 6 })
+	if got := noWaitData(h.states(c1.AR.ARUUID)); got[4] != ARStateClosed || got[5] != ARStateParameterizing {
 		t.Fatalf("states %v", got)
 	}
 	if r, _ := h.reason(c1.AR.ARUUID); r != pnio.AbortRerun {
@@ -359,6 +359,13 @@ func (h *slowDataHandler) StateChanged(ar ARInfo, from, to ARState) {
 	h.recHandler.StateChanged(ar, from, to)
 }
 
+// noWaitData drops WaitData from a sequence of states: whether the AR
+// passes it depends on whether the peer's first output frame arrives
+// before or after its ApplicationReady answer (waitdata_test.go tests it).
+func noWaitData(states []ARState) []ARState {
+	return slices.DeleteFunc(slices.Clone(states), func(s ARState) bool { return s == ARStateWaitData })
+}
+
 // TestStateChangedInOrder: a transition caused while the handler is still
 // busy with the previous one is reported after it. Here PrmBegin arrives
 // while the handler is reporting Data; the handler must see Data before
@@ -381,8 +388,8 @@ func TestStateChangedInOrder(t *testing.T) {
 	}
 	close(h.release)
 	want := []ARState{ARStateNone, ARStateParameterizing, ARStateAppReadyPending, ARStateData, ARStateParameterizing}
-	eventually(t, 2*time.Second, "state sequence", func() bool { return len(h.states(req.AR.ARUUID)) == len(want) })
-	if got := h.states(req.AR.ARUUID); !slices.Equal(got, want) {
+	eventually(t, 2*time.Second, "state sequence", func() bool { return len(noWaitData(h.states(req.AR.ARUUID))) == len(want) })
+	if got := noWaitData(h.states(req.AR.ARUUID)); !slices.Equal(got, want) {
 		t.Fatalf("states %v, want %v", got, want)
 	}
 }
@@ -433,8 +440,8 @@ func TestConnectStateSequence(t *testing.T) {
 	waitAR(t, d, req.AR.ARUUID, ARStateClosed)
 	want := []ARState{ARStateNone, ARStateParameterizing, ARStateAppReadyPending, ARStateData,
 		ARStateParameterizing, ARStateAppReadyPending, ARStateData, ARStateClosed}
-	eventually(t, 2*time.Second, "state sequence", func() bool { return len(h.states(req.AR.ARUUID)) == len(want) })
-	got := h.states(req.AR.ARUUID)
+	eventually(t, 2*time.Second, "state sequence", func() bool { return len(noWaitData(h.states(req.AR.ARUUID))) == len(want) })
+	got := noWaitData(h.states(req.AR.ARUUID))
 	for i := range want {
 		if got[i] != want[i] {
 			t.Fatalf("states %v, want %v", got, want)
