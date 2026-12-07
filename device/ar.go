@@ -96,7 +96,12 @@ type ar struct {
 	// v2.0.0).
 	alarmSem [2]chan struct{}
 	iocs     map[key]uint8 // the controller's consumer status of our inputs
+	// cmiTimer is the CM activity timer: it runs from the Connect until
+	// the AR reaches Data, and record reads and writes restart it.
 	cmiTimer *time.Timer
+	// outReady is set by the first output frame whose DataStatus is valid
+	// or backup: the AR may go from WaitData to Data.
+	outReady atomic.Bool
 	// plugs are the submodules handed over to the AR whose Released
 	// alarm still has to go out; plugBusy is set while plugs are worked
 	// off (owner.go), and prmEndPlug carries the alarm sequence numbers
@@ -769,7 +774,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		a.mu.Lock()
 		if !a.aborting {
 			a.cmiTimer = time.AfterFunc(a.cmiTimeout, func() {
-				if s := a.currentState(); s == ARStateParameterizing || s == ARStateAppReadyPending {
+				if s := a.currentState(); s == ARStateParameterizing || s == ARStateAppReadyPending || s == ARStateWaitData {
 					d.log.Warnf("device: AR %s: CM activity timeout in %s", a.uuid, s)
 					d.requestAbort(a, pnio.AbortCMITimeout, true)
 				}
@@ -865,11 +870,14 @@ func (d *Device) startCyclic(a *ar, in, out *pnio.IOCRBlockReq, outID uint16) {
 	a.provider.SetDataStatus(rt.StatePrimary | rt.DataValid | rt.StationOK)
 	outCycle := time.Duration(rt.CycleNanos(out.SendClockFactor, out.ReductionRatio))
 	a.consumer = rt.NewConsumer(rt.ConsumerConfig{
-		FrameID:      outID,
-		DataLength:   out.DataLength,
-		Src:          a.ctrlMAC,
-		Watchdog:     time.Duration(out.DataHoldFactor) * outCycle,
-		StartupGrace: a.cmiTimeout,
+		FrameID:    outID,
+		DataLength: out.DataLength,
+		Src:        a.ctrlMAC,
+		Watchdog:   time.Duration(out.DataHoldFactor) * outCycle,
+		// The data hold time starts with the first frame; until then the
+		// CM activity timer bounds the wait (WaitData). p-net's consumer
+		// does not check it before its first frame either
+		// (src/common/pf_cpm_driver_sw.c, state FRUN).
 	})
 	hook.RTInline(a.consumer, func(c []byte, s rt.DataStatus) { d.storeOutputs(a, c, s) })
 	d.disp.Add(a.consumer)
@@ -917,7 +925,15 @@ func (d *Device) fillInputs(a *ar, c []byte) {
 // storeOutputs copies the output C_SDU into the output images, on the
 // dispatcher goroutine.
 func (d *Device) storeOutputs(a *ar, c []byte, s rt.DataStatus) {
-	if !s.Valid() || a.ended.Load() {
+	if a.ended.Load() {
+		return
+	}
+	// The first frame that is valid or from a backup makes the AR ready
+	// for Data, as p-net's CPM leaves FRUN on it (pf_cpm_driver_sw.c).
+	if (s.Valid() || s&rt.StatePrimary == 0) && a.outReady.CompareAndSwap(false, true) {
+		d.wg.Go(func() { d.toData(a, ARStateWaitData) })
+	}
+	if !s.Valid() {
 		return
 	}
 	// Of an AR set, the primary's outputs alone are applied.
@@ -1000,10 +1016,6 @@ func (d *Device) prmEnd(a *ar) {
 		}
 		// Submodules that match are now owned; the provider runs.
 		a.provider.SetDataStatus(rt.DefaultDataStatus)
-		if a.sr != nil {
-			// Primary or backup acknowledge (once in Data).
-			defer d.srStatus(a.sr.set)
-		}
 		if err := d.applicationReady(ctx, a); err != nil {
 			if a.currentState() == ARStateClosed {
 				return
@@ -1012,17 +1024,59 @@ func (d *Device) prmEnd(a *ar) {
 			d.requestAbort(a, pnio.AbortRPCClientCall, true)
 			return
 		}
-		a.mu.Lock()
-		if a.cmiTimer != nil {
-			a.cmiTimer.Stop()
+		// Data once the controller's outputs flow (a re-parameterized AR's
+		// already do); until then WaitData, with the CM activity timer
+		// still running. p-net's CMDEV does the same with Ready4DATA
+		// (src/device/pf_cmdev.c, W_ARDYCNF → WDATA → DATA).
+		if a.outReady.Load() {
+			d.toData(a, ARStateAppReadyPending)
+			return
 		}
-		a.mu.Unlock()
-		if err := a.transition(ARStateData); err != nil {
+		if err := a.transition(ARStateWaitData); err != nil {
 			d.log.Debugf("device: %v", err)
 			return
 		}
-		a.consumer.Arm(time.Now())
+		// A first frame that came meanwhile found the AR before WaitData.
+		if a.outReady.Load() {
+			d.toData(a, ARStateWaitData)
+		}
 	})
+}
+
+// toData moves an AR in state from (AppReadyPending once the
+// ApplicationReady is confirmed, or WaitData) to Data and stops its CM
+// activity timer. It does nothing in another state, so the ApplicationReady
+// and the first output frame may both call it.
+func (d *Device) toData(a *ar, from ARState) {
+	if a.currentState() != from {
+		return
+	}
+	a.mu.Lock()
+	if a.cmiTimer != nil {
+		a.cmiTimer.Stop()
+	}
+	a.mu.Unlock()
+	if err := a.transition(ARStateData); err != nil {
+		d.log.Debugf("device: %v", err)
+		return
+	}
+	if a.sr != nil {
+		// Primary or backup acknowledge, once in Data.
+		d.srStatus(a.sr.set)
+	}
+}
+
+// restartCMI restarts the AR's CM activity timer if it runs: a record read
+// or write is activity (p-net, src/device/pf_cmsm.c).
+func (a *ar) restartCMI() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.cmiTimer != nil && a.cmiTimer.Stop() {
+		a.cmiTimer.Reset(a.cmiTimeout)
+	}
 }
 
 // applicationReady calls the controller's Control operation with the

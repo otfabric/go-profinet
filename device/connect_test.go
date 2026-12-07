@@ -842,8 +842,8 @@ func TestTimeouts(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.waitReason(t, req.AR.ARUUID, pnio.AbortCMITimeout)
-	// No output frames within the data hold time once the AR is
-	// established (before that the startup grace applies). 10 cycles of
+	// No output frames within the data hold time after the first one
+	// (the peer sends one with its ApplicationReady answer). 10 cycles of
 	// 32 ms: long enough for the AR to reach Data on a stalled runner.
 	req = p.ioCAR()
 	for i := range req.IOCRs {
