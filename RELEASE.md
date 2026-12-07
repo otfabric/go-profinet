@@ -86,6 +86,18 @@ changes (Breaking, below; [docs/upgrading.md](docs/upgrading.md)).
   writes, alarms in WaitData, and a declared profile record at 0xB100 in
   `TestRecords`. controller: the input data hold time from the first frame
   and the bound without one. rt: `Consumer.WaitFirstFrame`.
+- device: `TestConnectResources` no longer opens all 65534 alarm
+  endpoints, one goroutine each, to exhaust the alarm references. Under
+  `-race` it took about 2.4 GB, and the Extended workflow's stress job
+  (`go test -race -count=10 ./...`) lost its runner from 2026-12-05 on. A
+  test-only hook in the device now gives the AR a 0 reference;
+  `alarm.TestAllocRefExhausted` covers the exhaustion itself.
+- mrp: `TestNotificationFailuresCounted` could miss its only change,
+  which happened before the test installed its callback (since v0.30.0).
+  The second port's link-up is now the change it counts.
+- e2e: `TestRecovery` and `TestSharedOwnershipTimeout` wait for cyclic
+  data before they cut a link. Before the first frame, only the activity
+  timeouts end an AR.
 
 ### Notes
 

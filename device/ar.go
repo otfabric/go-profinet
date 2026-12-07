@@ -818,7 +818,13 @@ func (d *Device) releaseFrameID(a *ar, id uint16) {
 }
 
 func (d *Device) openAlarms(a *ar, req *pnio.AlarmCRBlockReq) error {
-	a.alarmRef = d.alarms.AllocRef()
+	d.mu.Lock()
+	alloc := d.allocAlarmRef
+	d.mu.Unlock()
+	if alloc == nil {
+		alloc = d.alarms.AllocRef
+	}
+	a.alarmRef = alloc()
 	a.maxAlarmData = min(req.MaxAlarmDataLength, 1432)
 	a.alarmAckTimeout = time.Duration(req.RTATimeoutFactor) * 100 * time.Millisecond * time.Duration(req.RTARetries+1)
 	base := alarm.EndpointConfig{

@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/otfabric/go-profinet"
-	"github.com/otfabric/go-profinet/alarm"
 	"github.com/otfabric/go-profinet/controller"
 	"github.com/otfabric/go-profinet/ethernet"
 	"github.com/otfabric/go-profinet/pnio"
@@ -602,15 +601,12 @@ func TestConnectResources(t *testing.T) {
 	if resp.IOCRs[1].FrameID != 0xC000 {
 		t.Fatalf("output FrameID 0x%04X", resp.IOCRs[1].FrameID)
 	}
-	// Every alarm reference in use: the Connect is refused and gives back
-	// the FrameID it took.
-	var eps []*alarm.Endpoint
-	for r := uint16(1); r < 0xFFFF; r++ {
-		if ep, err := d.alarms.Open(alarm.EndpointConfig{LocalRef: r, High: true}); err == nil {
-			eps = append(eps, ep)
-		}
-	}
+	// Every alarm reference in use (AllocRef gives 0, as
+	// TestAllocRefExhausted shows; opening all 65534 endpoints here costs
+	// gigabytes under -race): the Connect is refused and gives back the
+	// FrameID it took.
 	d.mu.Lock()
+	d.allocAlarmRef = func() uint16 { return 0 }
 	before := len(d.frameIDs)
 	d.mu.Unlock()
 	req = p.ioCAR()
@@ -623,9 +619,9 @@ func TestConnectResources(t *testing.T) {
 	if after != before {
 		t.Fatalf("%d FrameIDs in use after the refusal, %d before", after, before)
 	}
-	for _, ep := range eps {
-		ep.Close()
-	}
+	d.mu.Lock()
+	d.allocAlarmRef = nil
+	d.mu.Unlock()
 	// A closed device refuses connections.
 	_ = d.Close()
 	_, err = d.connect(context.Background(), &net.UDPAddr{}, p.ioCAR())
