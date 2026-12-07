@@ -394,6 +394,11 @@ type Device struct {
 
 	// mrpNew, when set (tests), starts the MRP entity in place of mrp.New.
 
+	// allocAlarmRef, when a test set it (under mu), gives the AR's alarm
+	// reference in place of the alarm manager's AllocRef:
+	// 0 stands for every reference in use without opening 65534
+	// endpoints (a goroutine each).
+
 	// dhcp are the DHCP options DCP reports; ipDHCP marks ip as set by
 	// DHCP. Both under mu.
 
