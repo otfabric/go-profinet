@@ -223,7 +223,7 @@ lacks a feature the test needs, or deviates in an attributed way:
    encoding defect of profinet-rs, which go-profinet refuses (the
    deviation); it reads 0x8029, which go-profinet v0.32.0 did not serve
    (the n/a). Since v0.33.0 go-profinet serves 0x8029 and profinet-rs
-   verifies its safe shutdown with it (a local run: 40 pass, 1 deviation).
+   verifies its safe shutdown with it (a local run: 38 pass, 1 deviation).
 
 No independent IO-Controller runs in CI for go-profinet's device in
 RT_CLASS_1/2 besides profinet-py (profinet-rs derives from it); CODESYS Control for Linux SL is a manual
