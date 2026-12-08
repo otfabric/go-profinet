@@ -91,6 +91,13 @@ last frames.
   device does; pnio-rs keeps the AR. Only otfnode can delay the outputs,
   through the internal hook `hook.ControllerFirstOutputDelay`; the API is
   unchanged.
+- **profinet-interop v0.20.0** (`INTEROP_REF`): the images build pnio-rs
+  v0.2.0. `TestPnioRsDCP` checks its DCP Get, Set NameOfStation and back,
+  Signal and ResetToFactory (v0.1.0 answered Identify only);
+  `TestPnioRsLLDP` finds it as an LLDP neighbour by its MAC with the PNIO
+  PortStatus and ChassisMAC TLVs; `TestPnioRsController` reads and decodes
+  its PDPortDataReal (0x802A) and PDRealData (0xF841). All pass in Interop
+  run 48153619985, as do the first-output checks against v0.2.0.
 
 ### Breaking
 
