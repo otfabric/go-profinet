@@ -97,8 +97,11 @@ type ar struct {
 	alarmSem [2]chan struct{}
 	iocs     map[key]uint8 // the controller's consumer status of our inputs
 	// cmiTimer is the CM activity timer: it runs from the Connect until
-	// the AR reaches Data, and record reads and writes restart it.
+	// the AR reaches Data or ends (nil from then on). A Read, Write or
+	// Control request on the AR stops it, and its response restarts it
+	// with the full timeout once no other request holds it (cmiHeld).
 	cmiTimer *time.Timer
+	cmiHeld  int
 	// outReady is set by the first output frame whose DataStatus is valid
 	// or backup: the AR may go from WaitData to Data.
 	outReady atomic.Bool
@@ -796,6 +799,14 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		a.mu.Lock()
 		if !a.aborting {
 			a.cmiTimer = time.AfterFunc(a.cmiTimeout, func() {
+				a.mu.Lock()
+				// A request that came as the timer fired holds it:
+				// its response restarts it.
+				held := a.cmiHeld > 0 || a.cmiTimer == nil
+				a.mu.Unlock()
+				if held {
+					return
+				}
 				if s := a.currentState(); s == ARStateParameterizing || s == ARStateAppReadyPending || s == ARStateWaitData {
 					d.log.Warnf("device: AR %s: CM activity timeout in %s", a.uuid, s)
 					d.requestAbort(a, pnio.AbortCMITimeout, true)
@@ -956,9 +967,9 @@ func (d *Device) storeOutputs(a *ar, c []byte, s rt.DataStatus) {
 	if a.ended.Load() {
 		return
 	}
-	// The first frame that is valid or from a backup makes the AR ready
-	// for Data, as p-net's CPM leaves FRUN on it (pf_cpm_driver_sw.c).
-	if (s.Valid() || s&rt.StatePrimary == 0) && a.outReady.CompareAndSwap(false, true) {
+	// The consumer delivers qualifying frames only (valid or backup); the
+	// first makes the AR ready for Data, as the CPM leaves FRUN on it.
+	if a.outReady.CompareAndSwap(false, true) {
 		d.wg.Go(func() { d.toData(a, ARStateWaitData) })
 	}
 	if !s.Valid() {
@@ -1082,6 +1093,7 @@ func (d *Device) toData(a *ar, from ARState) {
 	a.mu.Lock()
 	if a.cmiTimer != nil {
 		a.cmiTimer.Stop()
+		a.cmiTimer = nil
 	}
 	a.mu.Unlock()
 	if a.sr != nil {
@@ -1090,16 +1102,31 @@ func (d *Device) toData(a *ar, from ARState) {
 	}
 }
 
-// restartCMI restarts the AR's CM activity timer if it runs: a record read
-// or write is activity (p-net, src/device/pf_cmsm.c).
-func (a *ar) restartCMI() {
+// holdCMI stops the AR's CM activity timer for a request on the AR and
+// returns the function its response calls: once no request holds the
+// timer, that restarts it with the full timeout. The timer so bounds the
+// controller's silence, not the device's own processing (PN-AL-Protocol
+// V2.4MU5 draft, CMSM, Table 1188: requests stop it, responses start it;
+// p-net instead restarts it when a request arrives, src/device/pf_cmsm.c).
+// Nothing happens for no AR or once the timer is gone (Data, the AR's end).
+func (a *ar) holdCMI() (release func()) {
 	if a == nil {
-		return
+		return func() {}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.cmiTimer != nil && a.cmiTimer.Stop() {
-		a.cmiTimer.Reset(a.cmiTimeout)
+	if a.cmiTimer == nil {
+		return func() {}
+	}
+	a.cmiTimer.Stop()
+	a.cmiHeld++
+	return func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.cmiHeld--
+		if a.cmiHeld == 0 && a.cmiTimer != nil {
+			a.cmiTimer.Reset(a.cmiTimeout)
+		}
 	}
 }
 
