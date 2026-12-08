@@ -187,11 +187,33 @@ func (a *ar) commit(to ARState) error {
 		a.mu.Unlock()
 		return fmt.Errorf("device: AR %s: %w: %s → %s", a.uuid, profinet.ErrInvalidState, from, to)
 	}
+	a.moveLocked(from, to)
+	return nil
+}
+
+// transitionFrom moves the AR from state from to state to and reports it,
+// in one step with the check of from: it reports false, changing nothing,
+// when the AR is in another state or its abort was admitted. The
+// ApplicationReady and the first output frame both move an AR to Data
+// this way, and only one of them does.
+func (a *ar) transitionFrom(from, to ARState) bool {
+	a.mu.Lock()
+	if a.state != from || a.aborting || !CanTransition(from, to) {
+		a.mu.Unlock()
+		return false
+	}
+	a.moveLocked(from, to)
+	a.report()
+	return true
+}
+
+// moveLocked sets the state and queues the transition for report; a.mu
+// held, and released on return.
+func (a *ar) moveLocked(from, to ARState) {
 	a.state = to
 	a.events = append(a.events, stateEvent{info: a.infoLocked(), from: from, to: to})
 	a.mu.Unlock()
 	a.d.log.Debugf("device: AR %s: %s → %s", a.uuid, from, to)
-	return nil
 }
 
 // report queues the transitions for the handler, unless another
@@ -1038,9 +1060,8 @@ func (d *Device) prmEnd(a *ar) {
 			d.toData(a, ARStateAppReadyPending)
 			return
 		}
-		if err := a.transition(ARStateWaitData); err != nil {
-			d.log.Debugf("device: %v", err)
-			return
+		if !a.transitionFrom(ARStateAppReadyPending, ARStateWaitData) {
+			return // aborted meanwhile
 		}
 		// A first frame that came meanwhile found the AR before WaitData.
 		if a.outReady.Load() {
@@ -1054,18 +1075,15 @@ func (d *Device) prmEnd(a *ar) {
 // activity timer. It does nothing in another state, so the ApplicationReady
 // and the first output frame may both call it.
 func (d *Device) toData(a *ar, from ARState) {
-	if a.currentState() != from {
+	if !a.transitionFrom(from, ARStateData) {
 		return
 	}
+	// In Data the CM activity timer's expiry does nothing; it stops here.
 	a.mu.Lock()
 	if a.cmiTimer != nil {
 		a.cmiTimer.Stop()
 	}
 	a.mu.Unlock()
-	if err := a.transition(ARStateData); err != nil {
-		d.log.Debugf("device: %v", err)
-		return
-	}
 	if a.sr != nil {
 		// Primary or backup acknowledge, once in Data.
 		d.srStatus(a.sr.set)

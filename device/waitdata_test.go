@@ -10,6 +10,7 @@ import (
 	"github.com/otfabric/go-profinet/alarm"
 	"github.com/otfabric/go-profinet/controller"
 	"github.com/otfabric/go-profinet/pnio"
+	"github.com/otfabric/go-profinet/rt"
 )
 
 // waitDataAR connects an IOCAR whose output data hold time is 4 cycles of
@@ -143,4 +144,53 @@ func TestWaitDataAlarm(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("no alarm")
 	}
+}
+
+// TestAbortedDuringApplicationReady: an AR aborted while its
+// ApplicationReady is answered does not go on to WaitData.
+func TestAbortedDuringApplicationReady(t *testing.T) {
+	n := newNet(t)
+	h := newRecHandler()
+	d, _ := n.device(h)
+	p := n.peer(d, "192.168.0.2", true)
+	p.noOutputs.Store(true)
+	req := p.ioCAR()
+	p.setOnReady(func(cb pnio.ControlBlock) []byte {
+		_ = d.AbortAR(cb.ARUUID)
+		return nil
+	})
+	if _, err := p.connect(req); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.prmEnd(req); err != nil {
+		t.Fatal(err)
+	}
+	waitAR(t, d, req.AR.ARUUID, ARStateClosed)
+	for _, s := range h.states(req.AR.ARUUID) {
+		if s == ARStateWaitData || s == ARStateData {
+			t.Fatalf("states %v", h.states(req.AR.ARUUID))
+		}
+	}
+}
+
+// TestOutputsAfterEnd: an output frame handled after the AR's end neither
+// makes it ready for Data nor reaches the output image.
+func TestOutputsAfterEnd(t *testing.T) {
+	d, _, _, req, _ := waitDataAR(t, 50)
+	d.mu.Lock()
+	a := d.ars[req.AR.ARUUID]
+	d.mu.Unlock()
+	a.ended.Store(true)
+	c := make([]byte, a.outLayout.DataLength)
+	for i := range c {
+		c[i] = 0x5A
+	}
+	d.storeOutputs(a, c, rt.DefaultDataStatus)
+	if a.outReady.Load() {
+		t.Fatal("an ended AR made ready for Data")
+	}
+	if out, _, _ := d.Output(2, 1); len(out) > 0 && out[0] == 0x5A {
+		t.Fatalf("output image % x", out)
+	}
+	a.ended.Store(false) // the teardown at the test's end
 }
