@@ -321,3 +321,36 @@ func TestOutputsAfterEnd(t *testing.T) {
 	}
 	a.ended.Store(false) // the teardown at the test's end
 }
+
+// TestCMIExpiredHeldOrGone: an expiry that races with a request holding
+// the CM activity timer, or with Data or the AR's end taking the timer
+// away, does not end the AR.
+func TestCMIExpiredHeldOrGone(t *testing.T) {
+	d, _, h, req, _ := waitDataAR(t, 100) // 10 s
+	d.mu.Lock()
+	a := d.ars[req.AR.ARUUID]
+	d.mu.Unlock()
+	release := a.holdCMI()
+	d.cmiExpired(a) // held by a request
+	a.mu.Lock()
+	timer := a.cmiTimer
+	timer.Stop()
+	a.cmiTimer = nil
+	a.mu.Unlock()
+	d.cmiExpired(a) // gone
+	if st, ok := arState(d, req.AR.ARUUID); !ok || st != ARStateWaitData {
+		t.Fatalf("after expiries held or gone the AR is %v %v", st, ok)
+	}
+	a.mu.Lock()
+	a.cmiTimer = timer
+	a.mu.Unlock()
+	release() // the response: the timer runs again
+	a.mu.Lock()
+	held := a.cmiHeld
+	a.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("cmiHeld %d after the response", held)
+	}
+	d.cmiExpired(a) // neither: it ends the AR
+	h.waitReason(t, req.AR.ARUUID, pnio.AbortCMITimeout)
+}

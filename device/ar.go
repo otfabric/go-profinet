@@ -798,20 +798,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		}
 		a.mu.Lock()
 		if !a.aborting {
-			a.cmiTimer = time.AfterFunc(a.cmiTimeout, func() {
-				a.mu.Lock()
-				// A request that came as the timer fired holds it:
-				// its response restarts it.
-				held := a.cmiHeld > 0 || a.cmiTimer == nil
-				a.mu.Unlock()
-				if held {
-					return
-				}
-				if s := a.currentState(); s == ARStateParameterizing || s == ARStateAppReadyPending || s == ARStateWaitData {
-					d.log.Warnf("device: AR %s: CM activity timeout in %s", a.uuid, s)
-					d.requestAbort(a, pnio.AbortCMITimeout, true)
-				}
-			})
+			a.cmiTimer = time.AfterFunc(a.cmiTimeout, func() { d.cmiExpired(a) })
 		}
 		a.mu.Unlock()
 	}
@@ -1099,6 +1086,23 @@ func (d *Device) toData(a *ar, from ARState) {
 	if a.sr != nil {
 		// Primary or backup acknowledge, once in Data.
 		d.srStatus(a.sr.set)
+	}
+}
+
+// cmiExpired runs when the AR's CM activity timer expires: in a state
+// before Data it ends the AR with pnio.AbortCMITimeout. A request that
+// came as the timer fired holds it, and its response restarts it; a timer
+// that Data or the AR's end stopped meanwhile is gone. Neither ends the AR.
+func (d *Device) cmiExpired(a *ar) {
+	a.mu.Lock()
+	held := a.cmiHeld > 0 || a.cmiTimer == nil
+	a.mu.Unlock()
+	if held {
+		return
+	}
+	if s := a.currentState(); s == ARStateParameterizing || s == ARStateAppReadyPending || s == ARStateWaitData {
+		d.log.Warnf("device: AR %s: CM activity timeout in %s", a.uuid, s)
+		d.requestAbort(a, pnio.AbortCMITimeout, true)
 	}
 }
 
