@@ -26,6 +26,51 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.33.2
+
+**Date:** 2026-12-13
+**Previous release:** v0.33.1
+
+## Summary
+
+`l2/afpacket` completes the transport checksum of an IPv4 UDP or TCP
+segment that the kernel hands over with it not yet computed
+(`TP_STATUS_CSUMNOTREADY`: a frame sent with checksum offload by the same
+host, or through a virtual link such as a veth pair, a container's
+interface). The frame reads as a network interface would have sent it:
+`netstack` on a Linux interface took none of those datagrams before (each
+counted in `Stats.BadChecksum`), so RPC over the user-space stack failed
+against a peer in another container on the same host.
+
+## Changes
+
+### Fixes
+
+- **`l2/afpacket`**: `ReadFrame` fills the UDP or TCP checksum of an
+  unfragmented IPv4 packet (behind up to two VLAN tags) whose auxiliary
+  data has `TP_STATUS_CSUMNOTREADY`; a computed zero is sent as all ones in
+  UDP (RFC 768). Other frames are returned as before. Found and fixed by
+  MatthewReed303 (PR 157), on a netstack RPC endpoint in one container
+  against controllers (go-profinet's and p-net) in another.
+
+### Tests
+
+- **`TestChecksumOffloadOnVeth`** (`make l2-test`, a second veth pair
+  pnC/pnD): the kernel's UDP stack sends through a veth with the checksum
+  left to offload; the test asserts that the kernel flags the frame
+  `TP_STATUS_CSUMNOTREADY` with a checksum that does not check, and that
+  `ReadFrame` returns it completed. It fails without the fix.
+- **`FuzzCompleteChecksum`**: any frame keeps its length, at most one
+  checksum field changes, and a second completion changes nothing.
+- LIMITATIONS.md lists what is not completed (IPv6, fragments, three or
+  more VLAN tags).
+
+### Breaking
+
+None.
+
+---
+
 ## v0.33.1
 
 **Date:** 2026-12-09
