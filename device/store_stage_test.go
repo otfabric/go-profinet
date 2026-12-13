@@ -99,7 +99,7 @@ func waitStoreIdle(t *testing.T, d *Device) {
 }
 
 func setIM4(d *Device, v byte) error {
-	return d.writeIM(func(m *IMData) { m.IM4.Signature[0] = v })
+	return d.writeIM(context.Background(), func(m *IMData) { m.IM4.Signature[0] = v })
 }
 
 func im4(d *Device) byte {
@@ -294,7 +294,7 @@ func TestStoreCallAfterClose(t *testing.T) {
 	d := storeDevice(t, st, time.Minute)
 	_ = d.Close()
 	ran := false
-	err := d.storeCall(func(context.Context) error { ran = true; return nil })
+	err := d.storeCall(context.Background(), func(context.Context) error { ran = true; return nil })
 	if err == nil || ran {
 		t.Fatalf("err %v, ran %v", err, ran)
 	}

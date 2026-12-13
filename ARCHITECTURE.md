@@ -54,7 +54,11 @@ counts. Application code is not the component's: `device.Device`,
 `controller.Controller` and `dcp.Responder` run their callbacks through an
 accounted executor (`internal/guard.Exec`), and their `Close` waits for a
 callback only within its bound (`CloseTimeout`, 5 s by default); a callback
-still running then is abandoned and counted, never joined.
+still running then is abandoned and counted, never joined. The
+`Close` of a device or a controller returns within `CloseTimeout` plus one
+second: every wait, its own components' and goroutines' included, derives
+from that one end time, and a `Close` called from a callback does not wait
+for that callback.
 
 | Component | Goroutines |
 |-----------|------------|

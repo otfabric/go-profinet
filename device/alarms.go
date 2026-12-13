@@ -228,11 +228,11 @@ func (d *Device) sendAlarmSeq(ctx context.Context, a *ar, al Alarm, modIdent, su
 			return seq, nil
 		case <-t.C:
 			outstanding = true
-			go d.awaitAlarm(a, k, tr, ch, sem)
+			d.goTracked(func() { d.awaitAlarm(a, k, tr, ch, sem) })
 			return seq, fmt.Errorf("device: alarm to AR %s: %w: %w: no AlarmAck yet", a.uuid, errAlarmOutstanding, profinet.ErrTimeout)
 		case <-ctx.Done():
 			outstanding = true
-			go d.awaitAlarm(a, k, tr, ch, sem)
+			d.goTracked(func() { d.awaitAlarm(a, k, tr, ch, sem) })
 			return seq, fmt.Errorf("device: alarm to AR %s: %w: %w", a.uuid, errAlarmOutstanding, ctx.Err())
 		}
 	}
@@ -264,7 +264,7 @@ var errAlarmOutstanding = errors.New("transmitted, its AlarmAck outstanding")
 // aborts the AR), its AlarmAck arrives (alarmData delivers it on ch) or
 // the AR ends (ch closed; Close aborts every AR first). Then it frees the
 // priority's sem. One runs per priority of an AR at most, since it holds
-// sem.
+// sem; it is one of the device's goroutines, which Close joins.
 func (d *Device) awaitAlarm(a *ar, k ackKey, tr *alarm.Transfer, ch <-chan pnio.AlarmAck, sem <-chan struct{}) {
 	defer func() { <-sem }()
 	trDone := tr.Done()
