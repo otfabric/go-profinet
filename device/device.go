@@ -393,6 +393,10 @@ type Device struct {
 	// frameIDHook, when a test set it before the first Connect, runs
 	// when the FrameID id of the AR a is given back.
 	frameIDHook func(a *ar, id uint16)
+	// storeRecordHook, when a test set it, runs in storeRecord between
+	// the check of the submodule's owner and the store, with d.mu and
+	// imgMu (read) held.
+	storeRecordHook func()
 }
 
 // connectStage names a point of a Connect for Device.connectHook.
