@@ -73,10 +73,11 @@ type ProviderStats struct {
 }
 
 // Provider sends the cyclic frames of one IOCR. The application updates
-// the C_SDU with Update; the scheduler calls Tick once per cycle. Tick
-// encodes into a preallocated buffer, does not allocate and never calls
-// application code: Fill and Send run on goroutines of the provider,
-// which Close ends.
+// the C_SDU with Update or SetData; the scheduler calls Tick once per
+// cycle. Tick encodes into a preallocated buffer, does not allocate and
+// never calls application code: Fill and Send run on goroutines of the
+// provider, which Close ends, and the function given to Update runs on
+// the caller's goroutine without any lock Tick takes.
 type Provider struct {
 	cfg ProviderConfig
 
@@ -104,6 +105,11 @@ type Provider struct {
 	done     chan struct{}
 	closed   atomic.Bool
 	stopOnce sync.Once
+
+	// umu serializes Update: ubuf is its private copy of the C_SDU, on
+	// which the caller's function runs. Tick never takes umu.
+	umu  sync.Mutex
+	ubuf []byte
 
 	mu      sync.Mutex
 	data    []byte
@@ -137,6 +143,7 @@ func NewProvider(cfg ProviderConfig) *Provider {
 		cfg:     cfg,
 		data:    make([]byte, cfg.DataLength),
 		cur:     make([]byte, cfg.DataLength),
+		ubuf:    make([]byte, cfg.DataLength),
 		status:  DefaultDataStatus,
 		frame:   make([]byte, 0, n),
 		fillBuf: make([]byte, cfg.DataLength),
@@ -150,12 +157,39 @@ func NewProvider(cfg ProviderConfig) *Provider {
 // FrameID returns the FrameID the provider sends.
 func (p *Provider) FrameID() uint16 { return p.cfg.FrameID }
 
-// Update calls fn with the C_SDU under the provider's lock; fn may change
-// it in place and must not retain it.
+// Update calls fn with a copy of the C_SDU on the caller's goroutine; what
+// fn leaves in the slice becomes the C_SDU when it returns. fn must not
+// retain the slice. It runs without the lock Tick takes, so a slow or
+// blocking fn delays no frame of this or any other provider: the frames
+// carry the C_SDU as it was until fn returns. Updates are serialized
+// with each other (one read-modify-write at a time), not with SetData or
+// Fill: a SetData or a Fill result taken while fn runs is replaced by
+// what fn returns. fn may call the provider's other methods except
+// Update, which waits for fn. When fn panics or ends its goroutine
+// (runtime.Goexit), the C_SDU is unchanged, no lock stays held, and the
+// panic goes on in the caller. Update does not allocate.
 func (p *Provider) Update(fn func(cSDU []byte)) {
+	p.umu.Lock()
+	defer p.umu.Unlock()
 	p.mu.Lock()
-	fn(p.data)
+	copy(p.ubuf, p.data)
 	p.mu.Unlock()
+	fn(p.ubuf)
+	p.mu.Lock()
+	copy(p.data, p.ubuf)
+	p.mu.Unlock()
+}
+
+// SetData copies cSDU into the C_SDU for the frames to come and returns
+// the number of octets copied (the shorter of the two lengths; octets
+// beyond them are unchanged). It calls no application code, holds the
+// provider's lock only for the copy, does not allocate and may be called
+// from any goroutine, Fill and the function of an Update included.
+func (p *Provider) SetData(cSDU []byte) int {
+	p.mu.Lock()
+	n := copy(p.data, cSDU)
+	p.mu.Unlock()
+	return n
 }
 
 // SetDataStatus sets the DataStatus of the frames to come.
@@ -181,6 +215,9 @@ func (p *Provider) SetDestination(dst ethernet.MAC) {
 
 // Tick sends one frame: it starts a Fill for the next one and hands this
 // one to Send, without waiting for either. After Close it does nothing.
+// The scheduler calls it; it takes the provider's lock only to copy the
+// C_SDU and never waits for application code (Fill, Send or the function
+// of an Update). It does not allocate.
 func (p *Provider) Tick(ctx context.Context) {
 	p.tick.Lock()
 	defer p.tick.Unlock()
@@ -426,17 +463,29 @@ type Consumer struct {
 	// on the receiving goroutine.
 	inline func(cSDU []byte, s DataStatus)
 	// onUpdate is the application's, run on the consumer's delivery
-	// goroutine: box holds the newest C_SDU not yet delivered (boxFull)
-	// and its status, delivering is set while a delivery goroutine runs
-	// (all guarded by bmu).
-	onUpdate   func(cSDU []byte, s DataStatus)
-	bmu        sync.Mutex
-	box        []byte
-	boxStatus  DataStatus
-	boxFull    bool
-	delivering bool
+	// goroutine: box holds the newest C_SDU not yet delivered (boxFull),
+	// its status and the function to deliver it to (all guarded by bmu).
+	// Handle starts the goroutine with the first C_SDU it posts (started,
+	// guarded by hmu) and wakes it through wake, a buffer of one: a wake
+	// pending is enough, as the goroutine delivers the newest C_SDU.
+	onUpdate  func(cSDU []byte, s DataStatus)
+	bmu       sync.Mutex
+	box       []byte
+	boxStatus DataStatus
+	boxFn     func(cSDU []byte, s DataStatus)
+	boxFull   bool
+	started   bool
+	wake      chan struct{}
+	done      chan struct{}
+	closed    atomic.Bool
+	stopOnce  sync.Once
 	// out is the delivery goroutine's copy for onUpdate.
 	out []byte
+	// rmu guards rbuf, Read's copy of the C_SDU for its function. A Read
+	// that finds it in use (concurrent or nested) copies into a buffer
+	// of its own.
+	rmu  sync.Mutex
+	rbuf []byte
 
 	received, stale, malformed, wrongSrc, expiries atomic.Uint64
 	invalid, overrun, failed                       atomic.Uint64
@@ -456,7 +505,8 @@ func init() {
 // hold watchdog with the first qualifying frame.
 func NewConsumer(cfg ConsumerConfig) *Consumer {
 	return &Consumer{cfg: cfg, data: make([]byte, cfg.DataLength), scratch: make([]byte, cfg.DataLength), lastRx: time.Now(),
-		box: make([]byte, cfg.DataLength), out: make([]byte, cfg.DataLength)}
+		box: make([]byte, cfg.DataLength), out: make([]byte, cfg.DataLength), rbuf: make([]byte, cfg.DataLength),
+		wake: make(chan struct{}, 1), done: make(chan struct{})}
 }
 
 // FrameID returns the FrameID the consumer receives.
@@ -469,9 +519,12 @@ func (c *Consumer) FrameID() uint16 { return c.cfg.FrameID }
 // arrive faster than fn returns, it gets the newest C_SDU and the ones it
 // missed are counted (ConsumerStats.Overrun). It is called without the
 // consumer's lock, with a copy that is valid until it returns: it may
-// call the consumer's other methods, and it must not retain the slice.
-// One that panics or ends its goroutine (runtime.Goexit) is counted
-// (ConsumerStats.Failed) and the next C_SDU is delivered.
+// call the consumer's other methods, Close included, and it must not
+// retain the slice. One that panics or ends its goroutine
+// (runtime.Goexit) is counted (ConsumerStats.Failed) and the next C_SDU
+// is delivered. The delivery goroutine starts with the first C_SDU and
+// runs until Close, which a consumer with fn set needs; it is woken
+// without allocation, so Handle allocates nothing with fn set either.
 func (c *Consumer) OnUpdate(fn func(cSDU []byte, s DataStatus)) {
 	c.mu.Lock()
 	c.onUpdate = fn
@@ -485,7 +538,11 @@ func (c *Consumer) SetSource(src ethernet.MAC) {
 	c.mu.Unlock()
 }
 
-// Handle processes one received frame.
+// Handle processes one received frame. The Dispatcher calls it on its
+// receiving goroutine. It takes the consumer's lock only to check and copy
+// the frame, never calls application code (OnUpdate runs on the delivery
+// goroutine, the function of a Read on its caller's), never waits for it,
+// and does not allocate.
 func (c *Consumer) Handle(f *ethernet.Frame, now time.Time) {
 	c.hmu.Lock()
 	defer c.hmu.Unlock()
@@ -503,48 +560,80 @@ func (c *Consumer) Handle(f *ethernet.Frame, now time.Time) {
 	}
 }
 
-// post hands the scratch C_SDU to the delivery goroutine, starting one
-// when none runs; c.hmu held. It never waits for onUpdate.
+// post hands the scratch C_SDU to the delivery goroutine, starting it
+// with the first one; c.hmu held. It never waits for onUpdate and, once
+// the goroutine runs, does not allocate. After Close it does nothing.
 func (c *Consumer) post(fn func([]byte, DataStatus), st DataStatus) {
+	if c.closed.Load() {
+		return
+	}
 	c.bmu.Lock()
 	if c.boxFull {
 		c.overrun.Add(1)
 	}
 	copy(c.box, c.scratch)
-	c.boxStatus, c.boxFull = st, true
-	start := !c.delivering
-	c.delivering = true
+	c.boxFn, c.boxStatus, c.boxFull = fn, st, true
 	c.bmu.Unlock()
-	if start {
-		go c.deliver(fn)
+	if !c.started {
+		c.started = true
+		go c.deliver()
+	}
+	select {
+	case c.wake <- struct{}{}:
+	default: // a wake is pending; it delivers this C_SDU
 	}
 }
 
-// deliver calls fn with the C_SDUs posted until none is left. A call that
-// ends the goroutine (runtime.Goexit) is counted, and a new goroutine
-// goes on.
-func (c *Consumer) deliver(fn func([]byte, DataStatus)) {
+// deliver delivers the posted C_SDUs until Close. A call that ends the
+// goroutine (runtime.Goexit) is counted, and a new goroutine goes on.
+func (c *Consumer) deliver() {
 	clean := false
 	defer func() {
 		if !clean {
 			c.failed.Add(1)
-			go c.deliver(fn)
+			if !c.closed.Load() {
+				go c.deliver()
+			}
 		}
 	}()
 	for {
-		c.bmu.Lock()
-		if !c.boxFull {
-			c.delivering = false
-			c.bmu.Unlock()
+		select {
+		case <-c.wake:
+		case <-c.done:
 			clean = true
 			return
 		}
+		c.drain()
+	}
+}
+
+// drain calls the posted function with the C_SDUs posted until none is
+// left or the consumer is closed.
+func (c *Consumer) drain() {
+	for !c.closed.Load() {
+		c.bmu.Lock()
+		if !c.boxFull {
+			c.bmu.Unlock()
+			return
+		}
 		copy(c.out, c.box)
-		st := c.boxStatus
+		fn, st := c.boxFn, c.boxStatus
 		c.boxFull = false
 		c.bmu.Unlock()
 		c.call(fn, st)
 	}
+}
+
+// Close ends the delivery goroutine: OnUpdate is not called afterwards.
+// It does not wait for an OnUpdate call still running, which is abandoned
+// and ends its goroutine when it returns. Handle, Check, Read and Stats go
+// on working. It is safe to call more than once and from multiple
+// goroutines, OnUpdate included.
+func (c *Consumer) Close() {
+	c.stopOnce.Do(func() {
+		c.closed.Store(true)
+		close(c.done)
+	})
 }
 
 // call runs fn with the delivery copy; one that panics is counted.
@@ -603,7 +692,9 @@ func (c *Consumer) accept(f *ethernet.Frame, now time.Time) (inline, app func([]
 }
 
 // Check reports whether the watchdog expired at now. It returns true once
-// per expiry; a frame that arrives afterwards re-arms it.
+// per expiry; a frame that arrives afterwards re-arms it. The scheduler
+// calls it; it takes the consumer's lock briefly, which no application
+// code ever holds, and does not allocate.
 func (c *Consumer) Check(now time.Time) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -646,13 +737,34 @@ func (c *Consumer) WaitFirstFrame(now time.Time) {
 	}
 }
 
-// Read calls fn with the newest C_SDU and DataStatus under the consumer's
-// lock. ok is false until the first qualifying frame arrived.
+// Read calls fn with a copy of the newest C_SDU and its DataStatus on the
+// caller's goroutine. ok is false until the first qualifying frame
+// arrived. fn runs without the consumer's lock, so a slow or blocking fn
+// delays neither Handle nor Check of this or any other consumer; it must
+// not retain the slice. fn may call the consumer's methods, Read
+// included; a panic or runtime.Goexit in fn leaves no lock held and goes
+// on in the caller. Read does not allocate, except for a Read made while
+// another one's fn runs, which copies into a buffer of its own.
 func (c *Consumer) Read(fn func(cSDU []byte, s DataStatus)) (ok bool) {
+	buf := c.rbuf
+	if c.rmu.TryLock() {
+		defer c.rmu.Unlock()
+	} else {
+		buf = make([]byte, len(c.rbuf))
+	}
+	_, st, ok := c.CopyData(buf)
+	fn(buf, st)
+	return ok
+}
+
+// CopyData copies the newest C_SDU into dst and returns the number of
+// octets copied (the shorter of the two lengths), its DataStatus and
+// whether a qualifying frame has arrived. It calls no application code,
+// holds the consumer's lock only for the copy and does not allocate.
+func (c *Consumer) CopyData(dst []byte) (n int, s DataStatus, ok bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	fn(c.data, c.status)
-	return c.have
+	return copy(dst, c.data), c.status, c.have
 }
 
 // Stats returns a snapshot of the counters.

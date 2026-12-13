@@ -302,6 +302,7 @@ func TestConsumerHandle(t *testing.T) {
 // and onUpdate may call them itself.
 func TestConsumerUpdateOutsideTheLock(t *testing.T) {
 	c := NewConsumer(ConsumerConfig{FrameID: 0xC001, DataLength: 4, Src: macA, Watchdog: time.Second})
+	t.Cleanup(c.Close)
 	entered, release := make(chan []byte, 1), make(chan struct{})
 	c.OnUpdate(func(d []byte, _ DataStatus) {
 		c.Read(func([]byte, DataStatus) {})
@@ -427,6 +428,7 @@ func TestDispatcher(t *testing.T) {
 	c2 := NewConsumer(ConsumerConfig{FrameID: 0x8001, DataLength: MinDataLength, Src: macA})
 	d.Add(c1)
 	d.Add(c2)
+	defer c2.Close()
 	got := make(chan byte, 16)
 	c2.OnUpdate(func(b []byte, _ DataStatus) { got <- b[0] })
 
