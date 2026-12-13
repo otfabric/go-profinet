@@ -522,6 +522,13 @@ func TestAgentSendErrors(t *testing.T) {
 	log := &recLogger{}
 	long := strings.Repeat("x", 300)
 	a := newAgent(t, nd, AgentOptions{Interval: 20 * time.Millisecond, Logger: log, Local: func() LocalInfo { return LocalInfo{StationName: long} }})
+	// The agent's own first send runs at once. Until one Local call has
+	// returned there is nothing to announce, and a SendNow that overlaps
+	// that call fails with "a previous call still runs" (by design: Local
+	// calls do not pile up). Wait for the first send to fail on the long
+	// name; after that an overlapping SendNow announces the last
+	// information and fails the same way.
+	waitFor(t, "the first send", func() bool { return log.count() >= 1 })
 	if err := a.SendNow(context.Background()); !errors.Is(err, profinet.ErrInvalidConfig) {
 		t.Fatalf("SendNow: %v", err)
 	}

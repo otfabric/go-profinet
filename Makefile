@@ -103,11 +103,15 @@ bench: ## Run the codec and cyclic benchmarks
 
 # Duration each fuzz target runs. Override with FUZZTIME=... (e.g. FUZZTIME=5m).
 FUZZTIME ?= 30s
-fuzz: ## Run every fuzz target for FUZZTIME each (default 30s)
-	@for pkg in $$(go list ./...); do \
+fuzz: ## Run every fuzz target for FUZZTIME each (default 30s); FUZZSHARD=i/n runs every n-th target from the i-th (0-based)
+	@shard=$${FUZZSHARD:-0/1}; i=$${shard%/*}; n=$${shard#*/}; k=0; \
+	for pkg in $$(go list ./...); do \
 		for target in $$(go test -list '^Fuzz' $$pkg 2>/dev/null | grep '^Fuzz'); do \
-			echo "Fuzzing $$pkg $$target ($(FUZZTIME))"; \
-			go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) $$pkg || exit 1; \
+			if [ $$((k % n)) -eq $$i ]; then \
+				echo "Fuzzing $$pkg $$target ($(FUZZTIME))"; \
+				go test -run='^$$' -fuzz="^$$target\$$" -fuzztime=$(FUZZTIME) $$pkg || exit 1; \
+			fi; \
+			k=$$((k + 1)); \
 		done; \
 	done
 
