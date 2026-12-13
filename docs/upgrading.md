@@ -3,6 +3,54 @@
 What an application changes when it moves to a release whose notes have a
 "Breaking" section. Releases without one need nothing.
 
+## v0.34.0
+
+The Go API is compatible (additions only). What changes in behaviour:
+
+### Close
+
+- `Device.Close`, `controller.Device.Close` and `Controller.Close` return
+  within `CloseTimeout` plus one second (a controller's no longer about
+  `CloseTimeout` plus `RPCTimeout`); called from a callback they do not
+  wait for that callback. Code that relied on Close returning only after
+  every library goroutine ended should not: overrunning library work
+  finishes on its own goroutine.
+
+### dcp
+
+- A Set callback (`Policy.Authorize`, `Signal`, `ApplyIP`, a device
+  Handler's DCP methods) has 2 s (`Policy.SetTimeout`) before the Set is
+  answered "SET not possible". Start long effects (an LED flash, an IP
+  change) and return; raise `SetTimeout` only with a client that waits
+  longer than go-profinet's (1 s per send, 3 retransmissions).
+- Read `ResponderStats.Callbacks.SecurityEvents` for `Policy.Audit`
+  counts; `Callbacks.Observations` is zero.
+- Unsupported-service requests count against `SetLimit`.
+
+### device and controller
+
+- Read `Stats().Callbacks.SecurityEvents` (device) and
+  `Callbacks().SecurityEvents` (controller) for `Config.Events` and
+  queued `Allowlist.Refused` losses. Events and Refused are no longer
+  ordered with `Metrics` or `StateChanged`: join them by ARID, ARUUID or
+  station.
+- An I&M write whose request is cancelled fails at once with a write
+  error.
+
+### rt
+
+- Call `Consumer.Close` on a Consumer with `OnUpdate`: it owns a
+  goroutine until then. A device's and a controller's own Consumers use
+  no `OnUpdate`.
+- `Provider.Update`'s function runs outside the provider lock: with
+  concurrent `SetData` or `Fill` the last writer wins. `Consumer.Read`'s
+  function gets a copy; keep no reference to it.
+
+### rpc
+
+- `Server.Close` waits at most one second for handlers; one that ignores
+  its context is abandoned and counted in `ServerStats.Callbacks`.
+
 ## v0.32.0
 
 The Go API is compatible (additions only). Cyclic data starts with the

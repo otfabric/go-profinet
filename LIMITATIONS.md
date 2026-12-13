@@ -502,11 +502,32 @@ only stops waiting for it. A device's RPC worker also stops waiting for
 an abandoned one keeps its request's reservation (6 for the device's 8 RPC
 workers, one per source address) until it returns, so callbacks that never return make the device
 refuse Connect, Control, Read and Write at once, though it still serves
-Release. Outside `Close`, a controller's `OnState` and `OnAlarm`, a
-device's `StateChanged`, `Events` and `Store.Save` on an RPC worker, and
-its DCP callbacks are still waited for without a bound by the goroutine
-that calls them, and an `rpc.Handler` of a standalone `rpc.Server` holds
-its worker until it returns.
+Release. Outside `Close` every application callback runs under a bound or
+on a queue of its own: a device's DCP callbacks end at the Set's deadline
+(`dcp.Policy.SetTimeout`, 2 s by default, since v0.34.0), its
+`Store.Save` with the request's context plus `StoreTimeout`; a
+controller's `OnState` and `OnAlarm`, a device's `StateChanged` and
+`Metrics`, and the security events (`Events`, a controller's `Refused`,
+`dcp.Policy.Audit`) are delivered by queues of 256 entries, which drop
+and count what does not fit. An `rpc.Handler` of a standalone
+`rpc.Server` holds its worker until it returns; `Server.Close` waits for
+it at most one second.
+
+What an abandoned callback still does is not undone: a DCP Set callback
+abandoned at `SetTimeout` may still take effect after the peer was told
+"SET not possible", and the device answers further Sets "resource error"
+until it returns. The 2 s default is go-profinet's, derived from its own
+client's timing, not from IEC 61158-6-10. The limits on abandoned calls
+(16 `Refused` calls per allow-list, `MaxARs` `PrmEnd` and 2 × `MaxARs`
+`AlarmAck` calls) are the library's choices; beyond them the library acts
+without calling the application.
+
+Library work that overruns `Close`'s end time (`CloseTimeout` plus one
+second) finishes on its own goroutine after `Close` returns.
+
+Security events are optional observations: delivered in order within
+their queue, dropped and counted in `CallbackStats.SecurityEvents` when it
+is full, and not ordered with `Metrics` or `StateChanged`.
 
 ## Verification
 

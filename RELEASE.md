@@ -26,6 +26,209 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.34.0
+
+**Date:** 2026-12-13
+**Previous release:** v0.33.3
+
+## Summary
+
+go-profinet moves to otfabric/engineering policy 1.11 (checker v1.11.2,
+otfabric/.github v3.10.0) and closes every open finding of its policy 1.8
+review (PN-1 to PN-13) and the new rule OBS-R03 (security-event capacity).
+The Go API is compatible (gorelease against v0.33.3: additions only); the
+behaviour changes are listed under Breaking below and in
+[docs/upgrading.md](docs/upgrading.md).
+
+- **Close has one bound.** `device.Device.Close`, `controller.Device.Close`
+  and `controller.Controller.Close` return within `CloseTimeout` plus one
+  second, every wait taken from one end time; called from a callback they
+  do not wait for that callback (PN-6).
+- **DCP Sets have a deadline.** A Set's decision and effects end at
+  `dcp.Policy.SetTimeout` (default 2 s) and are answered "SET not
+  possible" (PN-4).
+- **No application function under a cyclic lock.** `rt.Provider.Update`,
+  `rt.Consumer.Read` and `OnUpdate` run outside the locks the cyclic path
+  takes, and `OnUpdate` delivery allocates nothing per frame (PN-2, PN-10).
+- **Security events have capacity of their own** (OBS-R03):
+  `device.Config.Events`, the queued `controller.Allowlist.Refused` and
+  `dcp.Policy.Audit` are delivered through a queue and goroutine of their
+  own and counted in `CallbackStats.SecurityEvents`.
+- **Every callback has its C1–C12 regression rows** (PN-13): the matrix in
+  [docs/TESTING.md](docs/TESTING.md#callback-regression-evidence-policy-18)
+  names a test or a reason for each cell; writing it found three paths
+  without a bound, fixed here (Fixed, below).
+
+Policy 1.8 review of go-profinet: this release **closes PN-1, PN-3, PN-4,
+PN-6, PN-8, PN-9, PN-10 and PN-13** where earlier releases left tests or
+parts open (PN-2, PN-5, PN-7, PN-11 and PN-12 were closed before). The
+policy checker reports go-profinet compliant with policy 1.11 (no MUST,
+SHOULD or MAY failure).
+
+## Changes
+
+### Added
+
+- **`profinet.CallbackStats.SecurityEvents`**: the security-relevant
+  observations a component delivers through a queue of its own
+  (`device.Config.Events`, `controller.Allowlist.Refused` on the
+  controller's goroutines, `dcp.Policy.Audit`), counted apart from
+  `Observations`.
+- **`dcp.Policy.SetTimeout`** and **`dcp.DefaultSetTimeout`** (2 s): how
+  long a Set's decision and effects may take. The value is go-profinet's
+  choice, derived from its own client's timing (1 s per send, 3
+  retransmissions); IEC 61158-6-10 was not consulted for it.
+- **`dcp.AuditTimedOut`**, **`dcp.ResponderStats.TimedOut`**: Set blocks
+  answered at the deadline.
+- **`dcp.ResponderStats.AuditsSuppressed`**: audits of unsupported-service
+  requests beyond their limit (1/s, burst 5, per source; the library's
+  choice).
+- **`dcp.SetContextStation`**: a Station whose `ForSet` takes the Set's
+  context, with its deadline.
+- **`dcp.Client.Callbacks()`**: the `SetAllowlist.Refused` calls running
+  and abandoned.
+- **`rpc.ServerStats.Callbacks`**: the handlers `Close` abandoned.
+- **`rt.Provider.SetData`**, **`rt.Consumer.CopyData`**: copy the C_SDU in
+  or out without a function call; **`rt.Consumer.Close`**: ends the
+  `OnUpdate` delivery goroutine.
+- A Logger with a method `Enabled(context.Context, slog.Level) bool` has
+  the entries of every level it does not take skipped before they are
+  built; `profinet.NewSlogLogger`'s Logger has it (PN-9).
+
+### Changed
+
+- **Close (PN-6).** Up to `CloseTimeout` it waits for application code,
+  in the second after for the library's own work (AR teardowns, the RPC
+  server, the DCP responder, the device's and controller's goroutines);
+  the controller's Release RPC is capped at that end time. Close called
+  from an observation, `OnState` or `OnAlarm` closes that queue on the
+  calling goroutine: the calls queued behind it are dropped and counted.
+  `awaitAlarm`, `prmEnd` and `watchIdle` are tracked, so Close joins them.
+- **DCP Set deadline (PN-4).** At `SetTimeout` the running block and every
+  later one are answered `BlockErrorSetNotPossible`, audited as
+  `AuditTimedOut` and counted; the callback is abandoned and a decision or
+  effect that ends later is not reported as carried out. The Set slot
+  stays taken until the abandoned callback returns: other Sets are
+  answered `BlockErrorResource` meanwhile, so two effects never overlap.
+  A device's DCP callbacks (`Signal`, `NameChanged`, `IPChanged`,
+  `ResetToFactory`, `ApplyIP`, `SetDHCP`) and `Policy.Authorize` are
+  under it; `SetGuard.RejectSets` and `ForSet` are guarded.
+- **Logging (PN-9).** The level filter works for every level, asked on the
+  lane's goroutine at most once a second, never on a protocol goroutine.
+  Unsupported-service DCP requests count against `SetLimit` and their
+  audits are rate-limited.
+- **`SetAllowlist.Refused`** runs on the client's executor and is waited
+  for until it returns, the call's context ends or the Client closes; at
+  most 16 such calls (abandoned ones included) run at once, a refusal
+  beyond them is logged and not reported. The same bound applies to
+  `controller.Allowlist.Refused` on the application's goroutines.
+- **Store calls of a record write (PN-3).** `Store.Save` for an I&M or
+  CIMSNMPAdjust write runs under the request's context plus
+  `StoreTimeout` and ends with `Close`; it keeps the request's reservation
+  until it returns.
+- **Record ownership (PN-8).** A modeled record's owner check and store
+  are one step, under the device lock.
+- **rt (PN-2, PN-10).** `Provider.Update` runs its function on a private
+  copy outside the provider's lock and publishes it under the lock;
+  `Consumer.Read` gives its function a copy, outside the consumer's lock;
+  `OnUpdate` is delivered by one goroutine per Consumer, woken without an
+  allocation.
+- **Security-event queues (OBS-R03).** Each queue holds 256 entries;
+  ordering is kept within a queue; a full queue drops and counts in
+  `SecurityEvents.Dropped`; a blocked ordinary consumer (Metrics,
+  StateChanged) cannot delay them, nor they it. `Close` closes all queues
+  at once within its one end time ([OBSERVABILITY.md](OBSERVABILITY.md#security-event-capacity)).
+- Workflows on otfabric/.github v3.10.0, the policy checker v1.11.2;
+  `.otfabric/policy.yaml` pins policy 1.11.
+
+### Fixed
+
+- **`rpc.Server.Close`** waited without a bound for a handler that ignored
+  its context, and deadlocked when called from a handler. It now skips the
+  handler it is called from, waits at most one second for the others and
+  counts the abandoned ones.
+- **`PrmEnd` and `AlarmAck`** calls abandoned with their AR were unbounded
+  as ARs came and went. At most `MaxARs` PrmEnd and 2 × `MaxARs` AlarmAck
+  calls run at once, abandoned ones included; with no slot free the AR is
+  aborted as when PrmEnd fails, or the acknowledgement is logged instead
+  of reported.
+- **Abandoned `Refused` calls** of `controller.Allowlist` and
+  `dcp.SetAllowlist` each left a goroutine with no limit (now 16, above).
+- **`guard.Queue.Close`** counts the entries still queued as dropped when
+  it stops waiting, not when the abandoned callback returns.
+- `TestSharedOwnershipTimeout` (e2e) waited only for the new AR's outputs,
+  which arrive before the timed-out AR leaves the device's list; it now
+  waits for that too. `TestFillFailuresChangeNothing` (rt) uses a
+  `FillTimeout` that holds under load.
+
+### Breaking
+
+None in the API (gorelease: compatible, minor). Behaviour:
+
+- `Close` may return while a library teardown that overran its end time
+  is still finishing; called from a callback it returns at once instead of
+  after `CloseTimeout`, and the calling callback is not counted as
+  abandoned. A controller's Close is bounded by `CloseTimeout` plus one
+  second, no longer about `CloseTimeout` plus `RPCTimeout`.
+- A DCP Set callback running past 2 s (`Signal`, `Authorize`, `ApplyIP`,
+  a device Handler's DCP methods) now gets "SET not possible"; while an
+  abandoned one runs, further Sets get "resource error".
+- Unsupported-service DCP requests count against `SetLimit`.
+- An I&M write whose request is cancelled fails at once with a write
+  error, while its save keeps the reservation.
+- `rt.Consumer` with `OnUpdate` keeps a goroutine until `Consumer.Close`;
+  `Provider.Update`'s function runs outside the provider lock (the last
+  writer of `Update`, `SetData` and `Fill` wins, and a panic leaves the
+  C_SDU unchanged); `Consumer.Read`'s function gets a copy.
+- `device.Config.Events` losses are counted in
+  `Stats().Callbacks.SecurityEvents`, the controller's queued
+  `Allowlist.Refused` losses in `Callbacks().SecurityEvents`, a DCP
+  responder's `Policy.Audit` in `Callbacks.SecurityEvents` (its
+  `Observations` is now zero). Events and Refused are no longer ordered
+  with Metrics or `StateChanged`; join them by ARID, ARUUID or station.
+- A device with `Events`, and a controller with `Refused`, run one more
+  goroutine.
+- At most 16 `Refused` calls of an allow-list run at once; at most
+  `MaxARs` `PrmEnd` and 2 × `MaxARs` `AlarmAck` calls; beyond them the
+  library acts without calling the application (above).
+
+docs/upgrading.md says what an application changes.
+
+### Tests
+
+- The C1–C12 matrix of every callback and Logger in docs/TESTING.md
+  (34 callbacks, 408 cells: 281 name a test, 127 are n/a with a reason;
+  11 Loggers). About 60 cells are newly tested; each new test was shown to
+  fail with the property it guards removed.
+- device: `TestConcurrentAbortPathsOneTeardown` (PN-1),
+  `TestCloseWithAHeldTeardown` (C11), `TestStoreSaveEndsWithItsRequest`,
+  `TestStoreSaveBoundByTheRequestDeadline` (PN-3),
+  `TestStoreRecordHandoverBetweenCheckAndStore` (PN-8, C7),
+  `TestLoggerBlockedAtExpiryOtherARRuns`, `TestSRWithABlockedLogger`
+  (PN-2), the DCP callback tests (`TestDCPCallbackDeadline`,
+  `TestDCPCallbackCloseWhileBlocked`, `TestDCPEffectLateResult`, …),
+  `TestSecurityEventsAdmittedWhileMetricsBlocks`,
+  `TestBlockedEventsDoNotStopMetrics`, `TestSecurityEventFlood`
+  (OBS-R03), `TestPrmEndAbandonedAcrossARs`,
+  `TestAlarmAckAbandonedAcrossARs`.
+- controller: `TestCloseBoundedWhenReleaseUnanswered`,
+  `TestOnStateBlockedAcrossReconnects`, `TestRefusedAbandonedBounded`,
+  `TestRefusedAdmittedWhileMetricsBlocks`,
+  `TestBlockedRefusedDoesNotStopMetrics`.
+- dcp: `TestSetDeadlineAnswersAndKeepsSlot`, `TestSetDeadlineLateAllow`,
+  `TestUnsupportedAuditLimited`, `TestSetAllowlistRefusedBounded`,
+  `TestSetAllowlistRefusedAbandonedBounded`.
+- rt: `TestBlockingUpdateDoesNotStopTheScheduler`,
+  `TestBlockingReadDoesNotStopTheCyclicPath`, `TestCyclicPathAllocs`, …
+- rpc, alarm, lldp, mrp, l2, store, snmp: reentrancy, Close-from-callback
+  and blocking-Logger tests (`TestServerCloseFromHandler`,
+  `TestOnErrMayUseTheEndpoint`, `TestCloseFromOnChange`,
+  `TestMatcherMayUseTheMux`, `TestBlockedOnRecoverHoldsItsLoadOnly`, …).
+- internal/logx: `TestLevelEnablerFilters`,
+  `TestLevelsRefreshWithoutDelivery`, `TestSlogLoggerLevelsFiltered`.
+
+---
+
 ## v0.33.3
 
 **Date:** 2026-12-13
