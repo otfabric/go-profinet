@@ -80,7 +80,8 @@ type Config struct {
 	// application code: the OnState and OnAlarm calls still queued for a
 	// device. Close then stops waiting for them: the call in progress is
 	// abandoned, the rest dropped, both counted in Device.Stats, and the
-	// device makes no further call to them. Zero means 5 s.
+	// device makes no further call to them. Device.Close and Close
+	// return within CloseTimeout plus one second. Zero means 5 s.
 	CloseTimeout time.Duration
 }
 
@@ -321,12 +322,20 @@ func (c *Controller) Callbacks() profinet.CallbackStats {
 
 // Close releases every AR and stops the controller. It is safe to call
 // more than once and from multiple goroutines; a call made while another
-// is in progress returns at once, before that one has finished. It closes
-// the devices at once, each as Device.Close does, so it waits for
-// application code at most Config.CloseTimeout, and for the Metrics and
-// the Logger to take the observations and log entries still queued at
-// most one second more; it may be called from OnState or OnAlarm.
+// is in progress returns at once, before that one has finished.
+//
+// Close returns within Config.CloseTimeout plus one second,
+// every wait derived from that one end time. It
+// closes the devices at once, each as Device.Close does, within the same
+// end time: it waits for application code at most CloseTimeout. Then it
+// stops the controller's own components, whose work is the library's and
+// bounded by its own timeouts, and the Metrics and the Logger take the
+// observations and log entries still queued until the end time. It may
+// be called from OnState or OnAlarm.
 func (c *Controller) Close() error {
+	start := time.Now()
+	appEnd := start.Add(c.cfg.CloseTimeout)
+	end := appEnd.Add(closeLibraryTimeout)
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -339,18 +348,28 @@ func (c *Controller) Close() error {
 	}
 	c.mu.Unlock()
 	var wg sync.WaitGroup
+	var self *Device
 	for _, d := range devs {
-		wg.Add(1)
-		go func(d *Device) {
-			defer wg.Done()
-			_ = d.Close()
-		}(d)
+		if d.notes.Delivering() {
+			// Called from its OnState or OnAlarm: closed on this
+			// goroutine, so that it does not wait for itself.
+			self = d
+			continue
+		}
+		wg.Go(func() { d.closeBy(appEnd, end) })
 	}
-	wg.Wait()
+	if self != nil {
+		self.closeBy(appEnd, end)
+	}
+	wg.Wait() // each within end
 	c.cancel()
-	c.wg.Wait()
+	// The device lifecycles (stopped above) and the Hello reader, which
+	// ends with c.ctx.
+	guard.Until(guard.Waited(&c.wg), end)
 	if c.rpcSrv != nil {
-		_ = c.rpcSrv.Close()
+		// Its handler answers ApplicationReady and calls no application
+		// code.
+		guard.Until(guard.Ran(func() { _ = c.rpcSrv.Close() }), end)
 	}
 	if c.rpcCli != nil {
 		_ = c.rpcCli.Close()
@@ -367,13 +386,22 @@ func (c *Controller) Close() error {
 	if c.sched != nil {
 		c.sched.Close()
 	}
-	end := time.Now().Add(laneCloseTimeout)
+	// The observations and log entries still queued: at most the
+	// library's second, and not past end.
+	if e := time.Now().Add(closeLibraryTimeout); e.Before(end) {
+		end = e
+	}
 	c.obs.Close(time.Until(end))
 	if c.lane != nil {
 		c.lane.Close(time.Until(end))
 	}
 	return nil
 }
+
+// closeLibraryTimeout is how long Close waits, after CloseTimeout, for
+// the controller's own components and goroutines to stop and for the
+// Metrics and the Logger to take the entries still queued.
+const closeLibraryTimeout = time.Second
 
 // allocInputFrameID returns a FrameID for the input CR of a new AR.
 func (c *Controller) allocInputFrameID(cls pnio.RTClass) uint16 {

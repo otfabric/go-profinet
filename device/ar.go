@@ -989,7 +989,7 @@ func (d *Device) storeOutputs(a *ar, c []byte, s rt.DataStatus) {
 
 // watchIdle releases an IOSAR without traffic for its activity timeout.
 func (d *Device) watchIdle(a *ar) {
-	d.wg.Go(func() {
+	d.goTracked(func() {
 		t := time.NewTicker(max(a.cmiTimeout/4, 50*time.Millisecond))
 		defer t.Stop()
 		for {
@@ -1026,7 +1026,7 @@ func (a *ar) controllerName() string {
 // prmEnd handles the end of parameterization: the response is sent by the
 // caller; the application is asked and ApplicationReady is sent here.
 func (d *Device) prmEnd(a *ar) {
-	d.wg.Go(func() {
+	d.goTracked(func() {
 		// The AR's abort cancels the wait for the application.
 		ctx, cancel := context.WithTimeout(a.context(), a.cmiTimeout)
 		defer cancel()

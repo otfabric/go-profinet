@@ -110,6 +110,27 @@ func (d *Device) requestAbort(a *ar, reason pnio.AbortReason, notify bool) <-cha
 	return done
 }
 
+// goTracked runs f on a goroutine of the device's (d.wg), which Close
+// joins. Once Close has joined them it runs f on the caller's goroutine
+// instead, as requestAbort does a teardown: by then every AR's abort was
+// admitted, d.ctx is cancelled and no callback starts, so f does not
+// wait. f is library work: what it waits for ends with its AR or with
+// the device.
+func (d *Device) goTracked(f func()) {
+	d.mu.Lock()
+	if d.joined {
+		d.mu.Unlock()
+		f()
+		return
+	}
+	d.wg.Add(1)
+	d.mu.Unlock()
+	go func() {
+		defer d.wg.Done()
+		f()
+	}()
+}
+
 // abort requests the end of the AR a and waits until its teardown is
 // over: its resources released and its end reported, so that the
 // transition to Closed is reported before any of an AR that replaces it.

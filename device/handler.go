@@ -46,8 +46,8 @@ type RecordRequest struct {
 // Signal, ResetToFactory, NameChanged and IPChanged on the goroutine of
 // the DCP responder. A method may call the methods of the Device that
 // read or set its data (SetInput, Output, ARs, ...), AbortAR, which only
-// requests the abort, and Close, which stops waiting for the method it is
-// called from after Config.CloseTimeout.
+// requests the abort, and Close, which does not wait for the method it
+// is called from (see Device.Close).
 //
 // The device goroutine waits for a method until it returns, with three
 // exceptions: when the AR's abort is admitted, the alarm goroutine stops

@@ -529,21 +529,27 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 
 // TestCloseFromCallbacks (C4): Close called from a Handler method (on the
 // RPC worker, the alarm goroutine, the transition reporter, the PrmEnd
-// goroutine), from Authorize or from Events returns within its bound; so
-// does the callback.
+// goroutine), from Authorize or from Events does not wait for the
+// callback it is called from: it returns well within CloseTimeout, where
+// waiting for itself would take all of it (and from an observation one
+// second more).
 func TestCloseFromCallbacks(t *testing.T) {
+	const closeTimeout = 2 * time.Second
 	for _, site := range []string{"AlarmAck", "ReadRecord", "WriteRecord", "PrmEnd", "StateChanged", "Authorize", "Events"} {
 		t.Run(site, func(t *testing.T) {
 			n := newNet(t)
 			h := newSiteHandler(site)
 			var d *Device
 			returned := make(chan struct{})
+			var took time.Duration
 			h.do = func(ARInfo) {
+				start := time.Now()
 				_ = d.Close()
+				took = time.Since(start)
 				close(returned)
 			}
 			d, _ = n.device(h, func(c *Config) {
-				c.CloseTimeout = 50 * time.Millisecond
+				c.CloseTimeout = closeTimeout
 				c.Authorize = func(_ context.Context, r Request) error {
 					if r.Op == OpRead {
 						h.at("Authorize", r.AR)
@@ -578,6 +584,9 @@ func TestCloseFromCallbacks(t *testing.T) {
 				go func() { _ = p.rc.Write(ctx, req.AR.ARUUID, userRecord, []byte{1}) }()
 			}
 			within(t, returned, "Close from "+site)
+			if took >= closeTimeout/2 {
+				t.Fatalf("Close from %s took %s (CloseTimeout %s)", site, took, closeTimeout)
+			}
 			if len(d.ARs()) != 0 {
 				t.Fatal("ARs left after Close")
 			}
