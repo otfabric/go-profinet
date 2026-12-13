@@ -13,6 +13,7 @@ import (
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/ethernet"
+	"github.com/otfabric/go-profinet/internal/guard"
 	"github.com/otfabric/go-profinet/internal/logx"
 	"github.com/otfabric/go-profinet/l2"
 )
@@ -66,6 +67,8 @@ type Client struct {
 	lane  *logx.Lane
 	log   profinet.Logger
 	allow *setAllow
+	// exec runs SetAllowlist.Refused; Close stops waiting for it.
+	exec *guard.Exec
 
 	xid atomic.Uint32
 
@@ -109,6 +112,7 @@ func NewClient(mux *l2.Mux, opts ClientOptions) (*Client, error) {
 		log:     log,
 		lane:    lane,
 		allow:   newSetAllow(opts.Allowed),
+		exec:    guard.NewExec(),
 		pending: make(map[uint32]chan response),
 		cancel:  cancel,
 		done:    make(chan struct{}),
@@ -122,15 +126,28 @@ func NewClient(mux *l2.Mux, opts ClientOptions) (*Client, error) {
 }
 
 // Close stops the requester. Pending requests fail with profinet.ErrClosed.
-// It is safe to call more than once and from multiple goroutines.
+// It is safe to call more than once and from multiple goroutines. It does
+// not wait for a SetAllowlist.Refused still running: the call it reports
+// for returns, and Refused is counted in Callbacks as abandoned until it
+// returns.
 func (c *Client) Close() error {
 	c.once.Do(func() {
+		c.exec.Stop()
 		c.cancel()
 		c.sub.Close()
 		<-c.done
 		logx.CloseOwned(c.lane, closeTimeout)
 	})
 	return nil
+}
+
+// Callbacks returns the counts of the application code the client runs:
+// the SetAllowlist.Refused calls running and abandoned, and the entries
+// of its Logger when it owns their delivery.
+func (c *Client) Callbacks() profinet.CallbackStats {
+	s := c.exec.Stats()
+	s.Log = logx.StatsOf(c.lane)
+	return s
 }
 
 // Malformed returns the number of DCP frames that could not be decoded.
@@ -146,7 +163,9 @@ func (c *Client) run(ctx context.Context) {
 		f, err := Decode(ef.Payload)
 		if err != nil {
 			c.malformed.Add(1)
-			c.log.Debugf("dcp: drop frame from %s: %v", ef.Src, err)
+			if logx.Enabled(c.log, logx.Debug) {
+				c.log.Debugf("dcp: drop frame from %s: %v", ef.Src, err)
+			}
 			continue
 		}
 		if f.Service == ServiceHello && f.Type == TypeRequest {

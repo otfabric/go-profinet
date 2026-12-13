@@ -9,7 +9,6 @@ import (
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/ethernet"
-	"github.com/otfabric/go-profinet/internal/guard"
 	"github.com/otfabric/go-profinet/internal/logx"
 )
 
@@ -32,8 +31,14 @@ type SetAllowlist struct {
 	// its code (DHCPParameter.BlockID).
 	Blocks []BlockID
 	// Refused receives a fact for each Set request the allow-list
-	// refused, on the goroutine of the call, before the call returns. It
-	// must not block. One that panics or ends its goroutine
+	// refused. Every Set of a Client is a call of the application (the
+	// Client sends none of its own), so it is reported on a goroutine
+	// that the call waits for until Refused returns, the call's context
+	// ends or the Client closes; then the call returns its refusal, and
+	// Refused goes on on its own, counted in Client.Callbacks as
+	// abandoned until it returns (it may call the Client again). A call
+	// whose context has ended already, or a Client closed, reports
+	// nothing and logs it. One that panics or ends its goroutine
 	// (runtime.Goexit) is logged, and the refusal stands.
 	Refused func(SetRefusal)
 }
@@ -108,7 +113,9 @@ func (c *Client) permitted(ctx context.Context, dst ethernet.MAC, blocks []SetBl
 		logx.Log(ctx, c.log, logx.Warn, "dcp: set not allowed", "dst", dst, "block", b.ID)
 		if f := c.allow.refused; f != nil {
 			r := SetRefusal{Time: time.Now(), Dst: dst, Block: b.ID, Qualifier: b.Qualifier, Err: err}
-			if gerr := guard.Call(func() { f(r) }); gerr != nil {
+			// On a goroutine of its own, for as long as the caller's
+			// context and the Client let the call wait.
+			if gerr := c.exec.Call(ctx.Done(), func() { f(r) }); gerr != nil {
 				logx.Log(ctx, c.log, logx.Warn, "dcp: SetAllowlist.Refused failed", "error", gerr)
 			}
 		}
