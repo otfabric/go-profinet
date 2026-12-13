@@ -1,21 +1,23 @@
 # Support, feature and interop matrix
 
 What go-profinet supports, on what, how each feature is tested, and against
-what. Status: go-profinet v0.33.0 (2026-12-08); profinetctl v0.24.4 pins
-go-profinet v0.33.0. Main pins
-profinet-interop v0.20.1 (contract 1.8, tshark 4.4.19 and its `fields`, the
+what. Status: go-profinet v0.34.0 (2026-12-13); profinetctl v0.24.7 pins
+go-profinet v0.34.0. Main pins
+profinet-interop v0.20.2 (contract 1.8, tshark 4.4.19 and its `fields`, the
 profinet-py controller's records of any API and p-net's profile-records
 variant; its mrp image
 carries one microchip-ung/mrp fix, microchip-ung/mrp#4, since v0.9.1;
 scapy 2.8.0).
 
-The interop evidence is that of go-profinet v0.33.0:
+The interop evidence is that of go-profinet v0.34.0:
 
-- The interop matrix below, published in profinet-interop v0.20.1, was
-  generated on 2026-12-08 from 49 test runs of go-profinet v0.33.0
-  (69e6470) with the images of profinet-interop v0.20.0: Interop run
-  48169238210 and Kernel MRP run 48169245332. The matrix has 402 checks:
-  383 pass, 0 fail, 5 n/a and 14 peer deviations.
+- The interop matrix below, published in profinet-interop v0.20.2, was
+  generated on 2026-12-13 from 48 test runs of go-profinet v0.34.0
+  (1cb1b9a) with the images of profinet-interop v0.20.1: Interop run
+  49155680488 and Kernel MRP run 49155683584. The matrix has 401 checks:
+  383 pass, 0 fail, 5 n/a and 13 peer deviations (one of umrp's, which
+  the check records only when it sees it within 3 s, was not seen in
+  `TestMRPAuto/umrp/peer-best`; profinet-interop v0.20.2's notes).
 - The Interop and Kernel MRP workflows run on pull requests that change
   code, weekly and by hand, not on pushes to `main`; a release is
   covered by the pull request run of its tree.
@@ -53,7 +55,8 @@ certified, and no measured time is a real-time guarantee
 
 | go-profinet | Go | profinet-interop (contract) | profinetctl | Supported |
 |---|---|---|---|---|
-| **v0.24.0** | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.22.0 | **yes** |
+| **v0.34.0** | 1.26 or later (CI: 1.26–1.27) | v0.20.2 (1.8) | v0.24.7 | **yes** |
+| v0.24.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.22.0 | no: only the latest release is supported (SECURITY.md); v0.24.1 to v0.33.3 are in RELEASE.md |
 | v0.23.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.21.0 | no: v0.24.0 resolves configurations with configurable submodules (`gsdml.Configuration`) |
 | v0.22.1 | 1.26 or later (CI: 1.26–1.27) | v0.11.1 (1.4) | none | no: v0.23.0 refuses configurations that need configurable submodules |
 | v0.22.0 | 1.26 or later (CI: 1.26–1.27) | v0.11.0 (1.4) | v0.19.0–v0.20.1 | no: v0.22.1 checks the addresses of converted models in the corpus run (no library change) |
@@ -174,11 +177,11 @@ libraries (go-modbus, go-ethernetip, go-canbus, …):
 
 Each peer runs in a container of
 [profinet-interop](https://github.com/otfabric/profinet-interop) against
-go-profinet (the Interop workflow builds v0.20.1; the counts below are the
-matrix of 2026-12-08, 49 test runs of go-profinet v0.33.0, published in
-profinet-interop v0.20.1); every exchange is captured and decoded
+go-profinet (the Interop workflow builds v0.20.2; the counts below are the
+matrix of 2026-12-13, 48 test runs of go-profinet v0.34.0, published in
+profinet-interop v0.20.2); every exchange is captured and decoded
 by tshark and scapy. Full evidence, check by check:
-[MATRIX.md](https://github.com/otfabric/profinet-interop/blob/v0.20.1/docs/MATRIX.md).
+[MATRIX.md](https://github.com/otfabric/profinet-interop/blob/v0.20.2/docs/MATRIX.md).
 
 | Peer | go-profinet as | DCP | LLDP | AR, startup | Records, I&M | Alarms | Cyclic | Shared device | Port checks | Re-param. | MRP | MRA | SNMP | pass | fail | n/a | dev. |
 |---|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|---:|---:|---:|---:|
@@ -188,11 +191,11 @@ by tshark and scapy. Full evidence, check by check:
 | profinet-py 0.6.6 (controller) | device | ✅ | | ✅ | ✅⁴ | ✅ | ✅ | | | ✅ | | | | 59 | 0 | 1 | 1 |
 | profinet-rs `c9b6f15`, crate 0.6.0 (controller; a port of profinet-py, not independent of it) | device | ✅⁹ | | ✅ | ✅ | ✅ | ✅ | | | | | | | 34 | 0 | 0 | 1 |
 | pnio-dcp 1.2.0 (DCP tool) | device | ✅ | | | | | | | | | | | | 8 | 0 | 0 | 0 |
-| umrp v4.0 (MRP node) | MRP node | | | | | | | | | | ✅ | ✅⁵ | | 32 | 0 | 0 | 2 |
+| umrp v4.0 (MRP node) | MRP node | | | | | | | | | | ✅ | ✅⁵ | | 32 | 0 | 0 | 1 |
 | microchip-ung/mrp `177717e` on the Linux bridge (MRP node) | MRP node | | | | | | | | | | ✅⁶ | ✅ | | 31 | 0 | 1 | 0 |
 | Net-SNMP 5.9.3 (SNMP manager) | device | | ✅ LLDP-MIB | | | | | | | | | | ✅ | 29 | 0 | 0 | 0 |
 | tshark 4.4.19, scapy 2.8.0 (decoders) | every role | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | | | ✅ | ✅⁷ | ✅⁷ | ✅ | 59 | 0 | 0 | 9 |
-| **total** | | | | | | | | | | | | | | **383** | **0** | **5** | **14** |
+| **total** | | | | | | | | | | | | | | **383** | **0** | **5** | **13** |
 
 ✅ tested and passing · ◐ partly · empty: the peer does not have the
 feature. **n/a** and **dev.** are profinet-interop's outcomes: the peer
