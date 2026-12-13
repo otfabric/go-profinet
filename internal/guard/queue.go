@@ -41,6 +41,8 @@ type Queue[T any] struct {
 	// closed while it is zero.
 	pending int
 	drained chan struct{}
+	// g is the ID of the goroutine that delivers (Delivering).
+	g atomic.Uint64
 
 	delivered, dropped, failed, abandoned atomic.Uint64
 }
@@ -68,6 +70,7 @@ func NewFuncQueue(size int, fail func(error)) *Queue[func()] {
 }
 
 func (q *Queue[T]) run() {
+	q.g.Store(goid())
 	clean := false
 	defer func() {
 		if !clean {
@@ -154,6 +157,19 @@ func (q *Queue[T]) Drained() <-chan struct{} {
 	return q.drained
 }
 
+// Delivering reports whether the calling goroutine is the one that
+// delivers q's observations: a callback q runs, or code it called,
+// calls it. A Close called there cannot wait for q to drain or stop, as
+// q goes on only once that callback returns. That of a nil Queue is
+// false.
+func (q *Queue[T]) Delivering() bool {
+	if q == nil {
+		return false
+	}
+	g := q.g.Load()
+	return g != 0 && goid() == g
+}
+
 // Post queues v, or drops and counts it when the queue is full or
 // closed. It reports whether v was queued. A nil Queue takes nothing.
 func (q *Queue[T]) Post(v T) bool {
@@ -182,8 +198,10 @@ func (q *Queue[T]) Post(v T) bool {
 // most bound. Past it, the callback in progress is abandoned (it ends on
 // its own goroutine) and the observations still queued are dropped; both
 // are counted. Observations posted after Close are dropped and counted.
-// Close reports whether the queue stopped within the bound. It is safe
-// to call more than once.
+// Called from a callback the queue delivers (Delivering), Close does not
+// wait for itself: it returns at once, and the observations still queued
+// are dropped and counted. Close reports whether the queue stopped
+// within the bound. It is safe to call more than once.
 func (q *Queue[T]) Close(bound time.Duration) bool {
 	if q == nil {
 		return true
@@ -194,6 +212,10 @@ func (q *Queue[T]) Close(bound time.Duration) bool {
 		close(q.q)
 	}
 	q.mu.Unlock()
+	if q.Delivering() {
+		q.once.Do(func() { close(q.abandon) })
+		return false
+	}
 	t := time.NewTimer(bound)
 	defer t.Stop()
 	select {
