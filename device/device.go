@@ -242,7 +242,10 @@ type Device struct {
 	model   *model.Device
 	apis    []uint32 // of the plugged submodules (model.APIs)
 	handler Handler
-	object  rpc.UUID
+	// dcpFx counts the application callbacks of DCP Sets still running
+	// (guarded.go); the responder's station refuses Sets while one does.
+	dcpFx  *dcpEffects
+	object rpc.UUID
 
 	mux    *l2.Mux
 	dcpR   *dcp.Responder
@@ -478,9 +481,10 @@ func New(cfg Config) (*Device, error) {
 	// the device stops waiting for one at Close's bound (guarded.go). The
 	// defaults are the library's and run as they are.
 	x := guard.NewExec()
+	fx := &dcpEffects{x: x, bound: dcpBound(cfg.DCPPolicy)}
 	var h Handler = NopHandler{}
 	if cfg.Handler != nil {
-		h = guardedHandler{cfg.Handler, log, x}
+		h = guardedHandler{cfg.Handler, log, x, fx}
 	}
 	// The observations reach the application on a goroutine of their own,
 	// through a bounded queue: no device goroutine waits for them.
@@ -492,13 +496,14 @@ func New(cfg Config) (*Device, error) {
 	if cfg.Metrics != nil {
 		met = guard.ObserveMetrics(cfg.Metrics, obs)
 	}
-	cfg.ApplyIP = guardApplyIP(x, cfg.ApplyIP)
-	cfg.SetDHCP = guardSetDHCP(x, cfg.SetDHCP)
+	cfg.ApplyIP = guardApplyIP(fx, cfg.ApplyIP)
+	cfg.SetDHCP = guardSetDHCP(fx, cfg.SetDHCP)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Device{
 		cfg:        cfg,
 		rpcPort:    rpcPort,
 		log:        log,
+		dcpFx:      fx,
 		lane:       lane,
 		obs:        obs,
 		met:        met,
@@ -611,7 +616,7 @@ func (d *Device) start() error {
 	}
 	// DCP last: once the device can be found, everything a controller
 	// talks to is in place.
-	r, err := dcp.NewResponder(d.mux, station{d}, dcp.ResponderOptions{Logger: d.log, NoResponseDelay: d.cfg.NoResponseDelay, Policy: d.cfg.DCPPolicy})
+	r, err := dcp.NewResponder(d.mux, guardedStation{station: station{d}, fx: d.dcpFx}, dcp.ResponderOptions{Logger: d.log, NoResponseDelay: d.cfg.NoResponseDelay, Policy: d.cfg.DCPPolicy})
 	if err != nil {
 		return err
 	}
