@@ -26,6 +26,40 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.33.3
+
+**Date:** 2026-12-13
+**Previous release:** v0.33.2
+
+## Summary
+
+No library change: the API and the behaviour are those of v0.33.2. This
+release fixes the nightly Extended workflow, which failed on 2026-12-09,
+12-10 and 12-11.
+
+## Changes
+
+### Tests
+
+- **`lldp` `TestAgentSendErrors`** failed under the repeated race stress
+  run (4 in 500 locally): the agent's own first send overlapped the
+  test's `SendNow` during the first `Local` call, which is refused by
+  design ("a previous call still runs"). The test waits for the first
+  send; no failure in 2000 runs.
+- **Fuzz (extended)** runs in four shards (`make fuzz FUZZSHARD=i/n`, new):
+  49 targets of five minutes exceeded the job's four hours, and two nights
+  were cancelled.
+- **Fuzz (extended)** runs on Go 1.27: on Go 1.26 (to 1.26.11) the end of
+  `-fuzztime` can fail a target with "context deadline exceeded" and no
+  failing input (`FuzzMRP` on 2026-12-10; go.dev/issue/75804, fixed in Go
+  1.27.0). Go 1.26 stays covered by CI and the other Extended jobs.
+
+### Breaking
+
+None.
+
+---
+
 ## v0.33.2
 
 **Date:** 2026-12-13
