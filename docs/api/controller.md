@@ -102,12 +102,20 @@ type Allowlist struct {
 	// call's context ends; then the call returns its refusal, and Refused
 	// goes on on its own (it may call the Device again). A request of a
 	// controller's own goroutines (the lifecycle of a device, its alarm
-	// handling) is reported on the controller's observation goroutine, in
-	// the order of the refusals, through the bounded queue it shares with
-	// Config.Metrics: none of its goroutines waits for Refused, and a
-	// refusal that does not fit is dropped and counted in
-	// Controller.Callbacks. One that panics or ends its goroutine
-	// (runtime.Goexit) is logged, and the refusal stands.
+	// handling) is reported on a goroutine of the controller's that only
+	// Refused uses, in the order of the refusals, through a queue of 256
+	// refusals of its own: Config.Metrics has another queue and
+	// goroutine, so it cannot take the places of refusals nor, when it
+	// blocks, delay them (refusals are not ordered with Metrics calls).
+	// None of the controller's goroutines waits for Refused; a refusal
+	// that does not fit, because Refused blocks or refusals come faster
+	// than it returns, is dropped and counted in
+	// Controller.Callbacks().SecurityEvents.Dropped. One that panics or
+	// ends its goroutine (runtime.Goexit) is logged and counted in
+	// SecurityEvents.Failed, and the refusal stands. Close delivers the
+	// refusals queued within its bound; past it, a blocked Refused is
+	// abandoned and those still queued are dropped, both counted in
+	// SecurityEvents.
 	Refused func(Refusal)
 }
 ```
@@ -187,8 +195,11 @@ type Controller struct {
 
 	// lane delivers the log entries to Config.Logger; nil without one.
 
-	// obs delivers Metrics and Allowed.Refused on a goroutine of its own;
-	// nil when the application configured neither.
+	// obs delivers Metrics on a goroutine of its own; nil without
+	// Metrics.
+
+	// sec delivers Allowed.Refused on another goroutine, so that Metrics
+	// neither fills nor holds it up; nil without Refused.
 
 	// rpcPort is cfg.RPCPort, validated by New.
 
@@ -224,7 +235,7 @@ AddDevice adds a device and starts its lifecycle.
 func (c *Controller) Callbacks() profinet.CallbackStats
 ```
 
-Callbacks counts the application callbacks the controller runs, and those it stopped waiting for. Observations counts the Metrics and Allowed.Refused calls; the OnState and OnAlarm calls of each device are counted in its Stats.
+Callbacks counts the application callbacks the controller runs, and those it stopped waiting for. Observations counts the Metrics calls, SecurityEvents the Allowed.Refused calls made on the controller's own goroutines, each through a queue of its own; the OnState and OnAlarm calls of each device are counted in its Stats.
 
 #### func (Controller) CheckTopology
 
@@ -242,7 +253,7 @@ func (c *Controller) Close() error
 
 Close releases every AR and stops the controller. It is safe to call more than once and from multiple goroutines; a call made while another is in progress returns at once, before that one has finished.
 
-Close returns within Config.CloseTimeout plus one second, every wait derived from that one end time. It closes the devices at once, each as Device.Close does, within the same end time: it waits for application code at most CloseTimeout. Then it stops the controller's own components, whose work is the library's and bounded by its own timeouts, and the Metrics and the Logger take the observations and log entries still queued until the end time. It may be called from OnState or OnAlarm.
+Close returns within Config.CloseTimeout plus one second, every wait derived from that one end time. It closes the devices at once, each as Device.Close does, within the same end time: it waits for application code at most CloseTimeout. Then it stops the controller's own components, whose work is the library's and bounded by its own timeouts, and Metrics, Allowed.Refused and the Logger take the observations, refusals and log entries still queued until the end time; the Metrics and the refusals are closed together, so that one blocked does not take the other's time. It may be called from OnState or OnAlarm.
 
 #### func (Controller) DCP
 
