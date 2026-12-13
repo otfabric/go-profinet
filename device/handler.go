@@ -95,8 +95,9 @@ type Handler interface {
 	// StateChanged reports the state transitions of the ARs, one at a time
 	// and in the order the ARs went through them, on the device's
 	// observation goroutine after the goroutine that caused the transition
-	// went on. It shares a bounded queue with Metrics and Config.Events:
-	// a transition that does not fit is dropped and counted in
+	// went on. It shares a bounded queue (256) with Metrics, not with
+	// Config.Events, which has its own (Callbacks.SecurityEvents): a
+	// transition that does not fit is dropped and counted in
 	// Stats().Callbacks.Observations, so a gap is visible there; one that
 	// panics or ends its goroutine is counted as failed.
 	StateChanged(ar ARInfo, from, to ARState)

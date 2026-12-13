@@ -68,7 +68,7 @@ func TestSetRefusedWhileAnotherRuns(t *testing.T) {
 	}
 
 	<-e.r.audits.Drained()
-	if obs := e.r.Stats().Callbacks.Observations; obs.Dropped != 0 {
+	if obs := e.r.Stats().Callbacks.SecurityEvents; obs.Dropped != 0 {
 		t.Fatalf("%d audit events dropped", obs.Dropped)
 	}
 	var refused []BlockID

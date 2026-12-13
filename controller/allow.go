@@ -132,12 +132,20 @@ type Allowlist struct {
 	// call's context ends; then the call returns its refusal, and Refused
 	// goes on on its own (it may call the Device again). A request of a
 	// controller's own goroutines (the lifecycle of a device, its alarm
-	// handling) is reported on the controller's observation goroutine, in
-	// the order of the refusals, through the bounded queue it shares with
-	// Config.Metrics: none of its goroutines waits for Refused, and a
-	// refusal that does not fit is dropped and counted in
-	// Controller.Callbacks. One that panics or ends its goroutine
-	// (runtime.Goexit) is logged, and the refusal stands.
+	// handling) is reported on a goroutine of the controller's that only
+	// Refused uses, in the order of the refusals, through a queue of 256
+	// refusals of its own: Config.Metrics has another queue and
+	// goroutine, so it cannot take the places of refusals nor, when it
+	// blocks, delay them (refusals are not ordered with Metrics calls).
+	// None of the controller's goroutines waits for Refused; a refusal
+	// that does not fit, because Refused blocks or refusals come faster
+	// than it returns, is dropped and counted in
+	// Controller.Callbacks().SecurityEvents.Dropped. One that panics or
+	// ends its goroutine (runtime.Goexit) is logged and counted in
+	// SecurityEvents.Failed, and the refusal stands. Close delivers the
+	// refusals queued within its bound; past it, a blocked Refused is
+	// abandoned and those still queued are dropped, both counted in
+	// SecurityEvents.
 	Refused func(Refusal)
 }
 
@@ -209,7 +217,8 @@ type allow struct {
 	refused     func(Refusal)
 	log         profinet.Logger
 	// obs, when set, delivers to refused the refusals of the
-	// controller's own goroutines (ownContext), on its goroutine; the
+	// controller's own goroutines (ownContext), on the goroutine of the
+	// controller's security-event queue; the
 	// others reach refused on the caller's goroutine, the application's.
 	obs *guard.Queue[func()]
 }
@@ -219,7 +228,7 @@ type ownKey struct{}
 
 // ownContext returns ctx marked as the context of the controller's own
 // goroutines (a device's lifecycle, its alarm handling): a refusal made
-// on them reaches Refused on the observation goroutine.
+// on them reaches Refused on the security-event goroutine.
 func ownContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, ownKey{}, true)
 }

@@ -213,7 +213,10 @@ func (q *Queue[T]) Close(bound time.Duration) bool {
 	}
 	q.mu.Unlock()
 	if q.Delivering() {
-		q.once.Do(func() { close(q.abandon) })
+		q.once.Do(func() {
+			close(q.abandon)
+			q.dropQueued()
+		})
 		return false
 	}
 	t := time.NewTimer(bound)
@@ -231,12 +234,45 @@ func (q *Queue[T]) Close(bound time.Duration) bool {
 			q.abandoned.Add(1)
 		}
 		q.mu.Unlock()
+		q.dropQueued()
 	})
 	select {
 	case <-q.done:
 		return true
 	default:
 		return false
+	}
+}
+
+// CloseAll closes the queues together, each waiting at most bound, so
+// that one whose callback blocks does not take the time of the others:
+// a component's security events are delivered while its ordinary
+// observations wait for a blocked Metrics. It returns within bound once
+// every Close returned. A queue whose callback calls CloseAll is closed
+// on the calling goroutine, so that it does not wait for itself
+// (Delivering); nil queues are skipped.
+func CloseAll[T any](bound time.Duration, qs ...*Queue[T]) {
+	var wg sync.WaitGroup
+	for _, q := range qs {
+		switch {
+		case q == nil:
+		case q.Delivering():
+			q.Close(bound) // returns at once
+		default:
+			wg.Go(func() { q.Close(bound) })
+		}
+	}
+	wg.Wait()
+}
+
+// dropQueued drops and counts the observations still queued once Close
+// stopped waiting, so that Stats counts them when Close returns rather
+// than when the abandoned callback does. q.q is closed: the loop ends
+// once it is empty; run, which may take some too, drops them as well.
+func (q *Queue[T]) dropQueued() {
+	for range q.q {
+		q.dropped.Add(1)
+		q.settle()
 	}
 }
 

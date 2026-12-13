@@ -109,11 +109,20 @@ type Config struct {
 	Authorize Authorizer
 	// Events receives the security-relevant facts of the device as typed
 	// events: each decision of Authorize, and each Connect it refused. It
-	// is called on the device's observation goroutine, one event at a time
-	// and in their order, through a bounded queue that no protocol
-	// goroutine waits for: an event that does not fit is dropped and
-	// counted in Stats().Callbacks.Observations, as is one whose call
-	// panics or ends its goroutine. nil reports none.
+	// is called on a goroutine of its own, one event at a time and in
+	// their order, through a queue of 256 events that only Events uses
+	// and that no protocol goroutine waits for. Metrics and
+	// Handler.StateChanged go through another queue on another goroutine,
+	// so they cannot take its places, and one that blocks does not delay
+	// Events; events are therefore not ordered with them (join them by
+	// ARID). An event that does not fit, because Events blocks or the
+	// events come faster than it returns, is dropped and counted in
+	// Stats().Callbacks.SecurityEvents.Dropped, as one whose call panics
+	// or ends its goroutine is counted in SecurityEvents.Failed; the
+	// operation it reports is not delayed. Close delivers the events
+	// queued within its bound; past it, a blocked Events call is
+	// abandoned and the events still queued are dropped, both counted in
+	// SecurityEvents. nil reports none.
 	Events func(Event)
 	// IM holds the initial I&M1 to I&M4 records.
 	IM IMData
@@ -188,12 +197,14 @@ type Config struct {
 	Logger profinet.Logger
 	// Metrics receives the AR state changes, connects, aborts, record
 	// requests and alarms of the device, on the device's observation
-	// goroutine as Events does. nil collects nothing.
+	// goroutine, through a bounded queue (256) it shares with
+	// Handler.StateChanged and not with Events: losses are counted in
+	// Stats().Callbacks.Observations. nil collects nothing.
 	Metrics profinet.Metrics
 	// CloseTimeout bounds how long Close waits for application code: for
 	// the Handler methods, decisions and Store calls still running when
-	// Close is called and for the observations queued (the StateChanged
-	// reports of the ARs it ends included). Close then stops waiting for
+	// Close is called and for the observations and security events
+	// queued (the StateChanged reports of the ARs it ends included). Close then stops waiting for
 	// them: they are abandoned, counted in Stats().Callbacks until they
 	// return, and what they return is discarded. Close returns within
 	// CloseTimeout plus one second (see Close). Zero means 5 s.
@@ -240,9 +251,13 @@ type Device struct {
 	log profinet.Logger
 	// lane delivers the log entries to Config.Logger; nil without one.
 	lane *logx.Lane
-	// obs delivers the observations (Metrics, Events, StateChanged) on a
-	// goroutine of its own; nil when the application configured none.
-	obs     *guard.Queue[func()]
+	// obs delivers the ordinary observations (Metrics, StateChanged) on
+	// a goroutine of its own; nil when the application configured none.
+	obs *guard.Queue[func()]
+	// sec delivers Config.Events on another goroutine, so that the
+	// ordinary observations neither fill nor hold it up; nil without
+	// Events.
+	sec     *guard.Queue[func()]
 	met     profinet.Metrics
 	model   *model.Device
 	apis    []uint32 // of the plugged submodules (model.APIs)
@@ -499,10 +514,15 @@ func New(cfg Config) (*Device, error) {
 		h = guardedHandler{cfg.Handler, log, x, fx}
 	}
 	// The observations reach the application on a goroutine of their own,
-	// through a bounded queue: no device goroutine waits for them.
-	var obs *guard.Queue[func()]
-	if cfg.Handler != nil || cfg.Metrics != nil || cfg.Events != nil {
+	// through a bounded queue: no device goroutine waits for them. The
+	// security events have a queue and a goroutine of their own, which
+	// the ordinary observations cannot fill or block (OBS-R03).
+	var obs, sec *guard.Queue[func()]
+	if cfg.Handler != nil || cfg.Metrics != nil {
 		obs = guard.NewFuncQueue(0, func(err error) { log.Warnf("device: observation: %v", err) })
+	}
+	if cfg.Events != nil {
+		sec = guard.NewFuncQueue(0, func(err error) { log.Warnf("device: Events: %v", err) })
 	}
 	var met profinet.Metrics = profinet.NopMetrics{}
 	if cfg.Metrics != nil {
@@ -518,6 +538,7 @@ func New(cfg Config) (*Device, error) {
 		dcpFx:      fx,
 		lane:       lane,
 		obs:        obs,
+		sec:        sec,
 		met:        met,
 		model:      cfg.Model,
 		apis:       cfg.Model.APIs(),
@@ -690,8 +711,12 @@ func (d *Device) startHello() {
 //   - In the second after, it stops the device's own components and
 //     goroutines, whose work is the library's and bounded by its own
 //     timeouts (an AR's teardown, an RPC worker that returns once the
-//     callback it ran is abandoned, a timer), and the observations and
-//     log entries still queued reach the application and the Logger.
+//     callback it ran is abandoned, a timer), and the observations,
+//     security events and log entries still queued reach the
+//     application and the Logger. The ordinary observations and the
+//     security events (Config.Events) are closed together, so that a
+//     blocked Metrics or StateChanged does not take the time of Events,
+//     nor the reverse.
 //
 // A callback it abandoned, and an observation or Logger call still in
 // progress (counted as abandoned), are the only code of the device that
@@ -704,7 +729,8 @@ func (d *Device) startHello() {
 // called from: called from a Handler method, a decision or a Store call
 // it does not wait for that call to return, and called from an
 // observation (StateChanged, Events, Metrics) it does not wait for the
-// observations queued behind it, which are dropped and counted. A
+// observations queued behind it on that callback's queue, which are
+// dropped and counted. A
 // callback that waits for a goroutine of its own that calls Close holds
 // it until the bound.
 func (d *Device) Close() error {
@@ -724,7 +750,6 @@ func (d *Device) Close() error {
 	d.mu.Unlock()
 	// Called from a callback, Close does not wait for it.
 	d.exec.Excuse()
-	inObs := d.obs.Delivering()
 	dones := make([]<-chan struct{}, 0, len(ars))
 	for _, a := range ars {
 		if done := d.requestAbort(a, pnio.AbortDeactivated, true); done != nil {
@@ -748,10 +773,15 @@ func (d *Device) Close() error {
 	if inTime {
 		inTime = guard.Until(d.exec.Quiet(), appEnd)
 	}
-	if inTime && !inObs {
-		// From an observation nothing more is delivered before it
-		// returns.
-		guard.Until(d.obs.Drained(), appEnd)
+	if inTime {
+		// Both queues deliver meanwhile, each on its own goroutine. From
+		// an observation nothing more is delivered on its queue before
+		// it returns.
+		for _, q := range []*guard.Queue[func()]{d.sec, d.obs} {
+			if !q.Delivering() {
+				guard.Until(q.Drained(), appEnd)
+			}
+		}
 	}
 	d.exec.Stop()
 	// From here the device waits for its own work only, until end. The
@@ -808,7 +838,8 @@ func (d *Device) closeLane(end time.Time) {
 	if e := time.Now().Add(closeLibraryTimeout); e.Before(end) {
 		end = e
 	}
-	d.obs.Close(time.Until(end))
+	// Together: a blocked Metrics does not take the time of Events.
+	guard.CloseAll(time.Until(end), d.sec, d.obs)
 	if d.lane != nil {
 		d.lane.Close(time.Until(end))
 	}

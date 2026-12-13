@@ -154,7 +154,7 @@ func TestDCPPolicy(t *testing.T) {
 		t.Fatalf("renamed to %q", d.StationName())
 	}
 	// Audit events are delivered on a goroutine of the responder.
-	for deadline := time.Now().Add(failSafe); d.dcpR.Stats().Callbacks.Observations.Delivered == 0; time.Sleep(time.Millisecond) {
+	for deadline := time.Now().Add(failSafe); d.dcpR.Stats().Callbacks.SecurityEvents.Delivered == 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("no audit event")
 		}

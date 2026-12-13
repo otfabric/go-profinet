@@ -83,7 +83,12 @@ Since v0.30.0, observations (`Metrics`, `device.Config.Events`,
 (`controller.DeviceConfig.OnState` and `OnAlarm`, `lldp` and `mrp`
 `OnChange`, `rt.Consumer.OnUpdate`, `alarm` `OnData` and `OnErr`) are
 delivered on a goroutine of their own through a bounded queue, dropped and
-counted when it is full, recovered and counted when they panic. Decisions
+counted when it is full, recovered and counted when they panic. The
+security events (`device.Config.Events`, `dcp.Policy.Audit`, the queued
+`controller.Allowlist.Refused`) have queues and goroutines apart from the
+ordinary observations, and their losses are counted apart
+(`CallbackStats.SecurityEvents`; OBSERVABILITY.md, Security-event
+capacity). Decisions
 and data the protocol needs (`Authorize`, `ReadRecord`, `WriteRecord`,
 `PrmEnd`, `Store`) run on goroutines of their own bounded by
 their request's context, `StoreTimeout` or `CloseTimeout`, within the

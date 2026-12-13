@@ -146,8 +146,10 @@ type ResponderStats struct {
 	AuditsSuppressed uint64
 	// Callbacks counts the policy's decisions (Policy.Authorize) and the
 	// station's Set methods that run, and those the responder stopped
-	// waiting for when it closed; Callbacks.Observations counts the
-	// Policy.Audit calls and Callbacks.Log the log entries.
+	// waiting for when it closed; Callbacks.SecurityEvents counts the
+	// Policy.Audit calls (Callbacks.Observations stays zero: the
+	// responder has no other observations) and Callbacks.Log the log
+	// entries.
 	Callbacks profinet.CallbackStats
 }
 
@@ -343,7 +345,7 @@ func cloneIdentity(id Identity) Identity {
 // runs.
 func (r *Responder) callbacks() profinet.CallbackStats {
 	s := r.exec.Stats()
-	s.Observations = r.audits.Stats()
+	s.SecurityEvents = r.audits.Stats()
 	s.Log = logx.StatsOf(r.lane)
 	return s
 }
@@ -840,7 +842,7 @@ func (r *Responder) unsupported(src ethernet.MAC, s ServiceID) {
 
 // audit reports an event to the logger, with fields when the logger
 // takes them, and queues it for the policy's callback: an event that does
-// not fit is dropped and counted (Stats().Callbacks.Observations).
+// not fit is dropped and counted (Stats().Callbacks.SecurityEvents).
 func (r *Responder) audit(e AuditEvent) {
 	e.Time = time.Now()
 	if !logx.Enabled(r.log, logx.Info) {

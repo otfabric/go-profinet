@@ -38,11 +38,17 @@ type Policy struct {
 	// Audit receives an event for every Set block (ResetToFactory
 	// included), every refused request and every source that starts being
 	// rate-limited. It is called on a goroutine of the responder, one
-	// event at a time and in their order, through a bounded queue that
-	// no other goroutine of the responder waits for: an event that does
-	// not fit is dropped and counted in
-	// ResponderStats.Callbacks.Observations, as is a call that panics.
-	// The responder also logs each event at Info level.
+	// event at a time and in their order, through a queue of 256 events
+	// that only Audit uses and that no other goroutine of the responder
+	// waits for: an event that does not fit, because Audit blocks or the
+	// events come faster than it returns, is dropped and counted in
+	// ResponderStats.Callbacks.SecurityEvents.Dropped, and a call that
+	// panics or ends its goroutine in SecurityEvents.Failed; the request
+	// it reports is not delayed. Audit events of unsupported requests are
+	// limited per source before they are queued (AuditsSuppressed).
+	// Close delivers the events queued for at most one second; past it, a
+	// blocked Audit is abandoned and the rest dropped, both counted in
+	// SecurityEvents. The responder also logs each event at Info level.
 	Audit func(AuditEvent)
 	// Authorize decides each Set block that passed the read-only mode and
 	// the rate limit, before the responder carries it out: name, IP suite,

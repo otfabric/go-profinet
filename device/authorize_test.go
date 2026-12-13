@@ -93,7 +93,7 @@ func TestAuthorizeConnectRefused(t *testing.T) {
 	if len(d.ARs()) != 0 {
 		t.Fatalf("ARs %+v", d.ARs())
 	}
-	<-d.obs.Drained() // Events are delivered on the observation goroutine
+	<-d.sec.Drained() // Events are delivered on the security-event goroutine
 	got := ev.all()
 	if len(got) != 4 {
 		t.Fatalf("events %+v", got)
@@ -255,7 +255,7 @@ func TestAuthorizeRecordAllowed(t *testing.T) {
 	}
 	id := d.ARs()[0].ID
 	var write *Event
-	<-d.obs.Drained()
+	<-d.sec.Drained()
 	for _, e := range ev.all() {
 		if e.Kind == EventDecided && e.Op == OpWrite {
 			write = &e
