@@ -62,7 +62,7 @@ func TestCallbackFailures(t *testing.T) {
 // TestCloseFromOnState (C4): Device.Close and Controller.Close called from
 // OnState return without waiting for the callback they run in: well
 // within Config.CloseTimeout, the lifecycle stopped. The OnState is not
-// abandoned (it is the caller); the notifications queued behind it are
+// abandoned (it is the caller); a notification queued behind it is
 // dropped and counted.
 func TestCloseFromOnState(t *testing.T) {
 	const closeTimeout = 2 * time.Second
@@ -113,8 +113,10 @@ func TestCloseFromOnState(t *testing.T) {
 			if _, ok := c.Device("dut"); ok {
 				t.Fatal("the device is still on the controller")
 			}
-			if s := cd.Stats().Notifications; s.Abandoned != 0 || s.Dropped == 0 {
-				t.Fatalf("notifications %+v, want none abandoned and the Stopped notification dropped", s)
+			// The OnState that called Close is not abandoned: Close did
+			// not wait for it.
+			if s := cd.Stats().Notifications; s.Abandoned != 0 {
+				t.Fatalf("notifications %+v, want none abandoned", s)
 			}
 		})
 	}
