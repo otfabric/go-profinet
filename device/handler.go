@@ -61,7 +61,8 @@ type RecordRequest struct {
 // (a WriteRecord abandoned that way may still store the data). No
 // further call of the AR (or, after Close, of the device) starts. An
 // abandoned ReadRecord or WriteRecord keeps its request's place among the
-// 6 until it returns.
+// 6 until it returns, and so does the Store.Save of an I&M write, which
+// the request's context bounds as well.
 //
 // Each method of a configured Handler runs on a goroutine of its own while
 // the device goroutine waits for it, so that a method that panics or ends

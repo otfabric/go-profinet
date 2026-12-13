@@ -481,7 +481,7 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				case "StateChanged":
 					go func() { _ = d.AbortAR(req.AR.ARUUID) }()
 				case "Save":
-					go func() { _ = d.writeIM(func(m *IMData) { m.IM1.TagFunction = "late" }) }()
+					go func() { _ = d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "late" }) }()
 				}
 				within(t, h.entered, "the callback")
 				within(t, closeDevice(d), "Close")

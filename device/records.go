@@ -250,7 +250,7 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 		}
 		// The I&M records are saved before they change; concurrent writes
 		// are serialized by the save.
-		return d.writeIM(set)
+		return d.writeIM(ctx, set)
 	case pnio.IndexIM0:
 		return rwErr(pnio.RWAccessDenied)
 	default:
@@ -261,7 +261,7 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 	if handled, err := d.writeMRP(q, data); handled {
 		return err
 	}
-	if handled, err := d.writeSNMPRecord(q, data); handled {
+	if handled, err := d.writeSNMPRecord(ctx, q, data); handled {
 		return err
 	}
 	if !q.Index.IsSubmoduleRecordIndex() {

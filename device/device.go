@@ -170,7 +170,11 @@ type Config struct {
 	Store store.Store
 	// StoreTimeout bounds each call of Store; the device stops waiting
 	// for one that takes longer (it is abandoned, and the save counts as
-	// failed). Zero means 5 s.
+	// failed). The calls a record write makes (I&M, CIMSNMPAdjust) also
+	// end with the write's request: its deadline or the controller's
+	// cancel; the request's place among the RPC workers that run
+	// application code stays taken until the call returns. Zero means
+	// 5 s.
 	StoreTimeout time.Duration
 	// StoreKey is the device's key in Store; empty means
 	// DefaultStoreKey. Devices that share a Store need their own keys.
