@@ -831,10 +831,14 @@ func (d *Device) allocFrameID(a *ar, out *pnio.IOCRBlockReq) (uint16, error) {
 // AR holds now stays with it.
 func (d *Device) releaseFrameID(a *ar, id uint16) {
 	d.mu.Lock()
-	if d.frameIDs[id] == a {
+	released := d.frameIDs[id] == a
+	if released {
 		delete(d.frameIDs, id)
 	}
 	d.mu.Unlock()
+	if h := d.frameIDHook; released && h != nil {
+		h(a, id)
+	}
 }
 
 func (d *Device) openAlarms(a *ar, req *pnio.AlarmCRBlockReq) error {

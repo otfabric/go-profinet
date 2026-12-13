@@ -386,6 +386,9 @@ type Device struct {
 	// teardownHook, when a test set it before the first abort, runs at the
 	// start of each AR's teardown, on its goroutine.
 	teardownHook func(a *ar)
+	// frameIDHook, when a test set it before the first Connect, runs
+	// when the FrameID id of the AR a is given back.
+	frameIDHook func(a *ar, id uint16)
 }
 
 // connectStage names a point of a Connect for Device.connectHook.
