@@ -461,7 +461,6 @@ func TestMRPCheckDuringAdjustRollback(t *testing.T) {
 // the forwarding state the last entity left. Before, the device kept
 // advertising its MRP domain with no entity running.
 func TestMRPRestoreFails(t *testing.T) {
-	t.Parallel()
 	dom := [16]byte{0xD0, 1}
 	other := [16]byte{0xEE, 1}
 	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient, Domain: dom, DomainName: "ring-x", RingPorts: [2]int{1, 2}})
