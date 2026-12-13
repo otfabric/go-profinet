@@ -339,6 +339,9 @@ type Device struct {
 
 	// of the plugged submodules (model.APIs)
 
+	// dcpFx counts the application callbacks of DCP Sets still running
+	// (guarded.go); the responder's station refuses Sets while one does.
+
 	// mrpMu serializes MRP entity replacement and its stop.
 
 	// snmpAdj is the SNMP access a controller set with CIMSNMPAdjust
