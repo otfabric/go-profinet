@@ -75,6 +75,7 @@ func (r *recoveryRing) role() (mrp.Role, bool) {
 // their state (port 2 stays blocked). Before, no entity ran until a
 // controller rewrote the configuration.
 func TestMRPRecoversAfterDoubleFailure(t *testing.T) {
+	t.Parallel()
 	var release atomic.Bool
 	r := newRecoveryRing(t, func(role mrp.Role, n int32) error {
 		if role == mrp.RoleManager || !release.Load() {
@@ -114,6 +115,7 @@ func TestMRPRecoversAfterDoubleFailure(t *testing.T) {
 // A configuration written during a recovery wins: the recovery of the
 // older one stops and does not replace the entity of the newer.
 func TestMRPRecoveryYieldsToNewerConfig(t *testing.T) {
+	t.Parallel()
 	var managerOK atomic.Bool
 	r := newRecoveryRing(t, func(role mrp.Role, n int32) error {
 		if role == mrp.RoleManager && managerOK.Load() {
@@ -140,6 +142,7 @@ func TestMRPRecoveryYieldsToNewerConfig(t *testing.T) {
 // A start that fails for good during the recovery ends it: retrying a
 // configuration that cannot run would change nothing.
 func TestMRPRecoveryStopsOnPermanentFailure(t *testing.T) {
+	t.Parallel()
 	r := newRecoveryRing(t, func(role mrp.Role, n int32) error {
 		if role == mrp.RoleClient && n >= 3 {
 			return profinet.ErrInvalidConfig

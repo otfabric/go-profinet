@@ -73,6 +73,7 @@ func TestWaitData(t *testing.T) {
 // TestWaitDataCMITimeout: an AR that gets no output frame at all is ended
 // by its CM activity timeout, which runs on through WaitData.
 func TestWaitDataCMITimeout(t *testing.T) {
+	t.Parallel()
 	_, _, h, req, _ := waitDataAR(t, 10) // 1 s
 	h.waitReason(t, req.AR.ARUUID, pnio.AbortCMITimeout)
 }
@@ -167,6 +168,7 @@ func TestWaitDataBackup(t *testing.T) {
 // TestCMIRestartedByRecords: a record read or write restarts the CM
 // activity timer; without them it expires.
 func TestCMIRestartedByRecords(t *testing.T) {
+	t.Parallel()
 	d, p, h, req, _ := waitDataAR(t, 10) // 1 s
 	ctx := context.Background()
 	start := time.Now()
@@ -192,6 +194,7 @@ func TestCMIRestartedByRecords(t *testing.T) {
 // the device works on it; its response restarts the timer with the full
 // timeout.
 func TestCMISlowRecord(t *testing.T) {
+	t.Parallel()
 	d, p, h, req, _ := waitDataAR(t, 10) // 1 s
 	h.read = func(r RecordRequest) ([]byte, error) {
 		if r.Index == 0x7000 {
@@ -228,6 +231,7 @@ func TestCMISlowRecord(t *testing.T) {
 // TestCMITriggerRead: the trigger read, in the AR or implicit with the AR
 // as its target, restarts the CM activity timer and returns no data.
 func TestCMITriggerRead(t *testing.T) {
+	t.Parallel()
 	d, p, h, req, _ := waitDataAR(t, 10) // 1 s
 	ctx := context.Background()
 	start := time.Now()

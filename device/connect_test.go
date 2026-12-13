@@ -486,6 +486,7 @@ func TestPrmBeginIOSAR(t *testing.T) {
 // Maintenance bit of the diagnosis (p-net's pf_cmdev_generate_module_diff),
 // never as ApplicationReadyPending (issue #72).
 func TestModuleDiffDiagnosis(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	d, _ := n.device(nil)
 	p := n.peer(d, "192.168.0.2", true)
@@ -710,6 +711,7 @@ func TestConnectMalformed(t *testing.T) {
 }
 
 func TestPrmEndFailures(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	h := newRecHandler()
 	d, _ := n.device(h)
@@ -834,6 +836,7 @@ func (fakeAddr) Network() string { return "fake" }
 func (fakeAddr) String() string  { return "fake" }
 
 func TestTimeouts(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	h := newRecHandler()
 	d, _ := n.device(h)
@@ -1072,6 +1075,7 @@ func TestRerunCountsOnce(t *testing.T) {
 // twice until the handler returned, and the other Connect could be
 // refused "out of AR resources".
 func TestTwoConnectsBothAccepted(t *testing.T) {
+	t.Parallel()
 	for round := range 30 {
 		n := newNet(t)
 		d, _ := n.device(nil)

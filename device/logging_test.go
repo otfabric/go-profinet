@@ -61,6 +61,7 @@ func outputs(d *Device, p *peer, u rpc.UUID) (*rt.Provider, *ar) {
 // hold time, the controller's ERR PDU and AbortAR end them; a new AR
 // runs after each; Close returns.
 func TestLoggingLane(t *testing.T) {
+	t.Parallel()
 	lg, w := heldLogger(t)
 	n := newNet(t)
 	h := newRecHandler()
@@ -128,6 +129,7 @@ func TestLoggingLane(t *testing.T) {
 // logged at Debug), a DCP Identify, Get and Signal (audited at Info) are answered,
 // and an AR is established, read and released.
 func TestLoggingLaneAcyclic(t *testing.T) {
+	t.Parallel()
 	lg, w := heldLogger(t)
 	n := newNet(t)
 	d, _ := n.device(nil, func(c *Config) { c.Logger = lg })

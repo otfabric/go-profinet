@@ -101,6 +101,7 @@ func readReal(t *testing.T, x *pdevPeer) pnio.SNMPControl {
 // ResetToFactory of the communication parameters returns to the
 // configuration.
 func TestSNMPAdjust(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	st := store.NewMemory()
 	d, _ := n.device(nil, adjustable(st))
@@ -212,6 +213,7 @@ func TestSNMPAdjustReadWriteFirst(t *testing.T) {
 // device's: a write is refused as before, a read goes to the handler; a
 // stored access is ignored.
 func TestSNMPNotAdjustable(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	st := store.NewMemory()
 	b, _ := json.Marshal(persisted{Version: persistVersion, SNMP: &storedSNMP{Control: pnio.SNMPReadOnly, ReadOnly: "plant1"}})

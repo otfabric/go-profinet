@@ -150,6 +150,7 @@ func TestAuthorizeConnectBeforeRerun(t *testing.T) {
 // denied", none reaches the handler, and none changes the device's
 // records, I&M or port state, the ones it serves itself included.
 func TestAuthorizeRecordSweep(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	h := &spyHandler{}
 	var asked atomic.Int64

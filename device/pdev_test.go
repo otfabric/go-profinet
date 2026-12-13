@@ -234,6 +234,7 @@ func waitMismatch(t *testing.T, d *Device, want ...uint16) {
 }
 
 func TestPDevPeerCheck(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	d, nd := n.device(nil)
 	x := newPDevPeer(t, n, d)

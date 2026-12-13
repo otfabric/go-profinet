@@ -545,6 +545,7 @@ func TestAlarms(t *testing.T) {
 }
 
 func TestAlarmSendFailure(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	h := newRecHandler()
 	d, _ := n.device(h)

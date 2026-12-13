@@ -83,6 +83,7 @@ func noArrival(t *testing.T, got <-chan arrival, what string) {
 // next operation retransmitted the PDU and then sent the owed alarm
 // again, with a new sequence number.
 func TestAlarmCancelledBeforeTransportAck(t *testing.T) {
+	t.Parallel()
 	d, nd, got, acked := policyPeerOn(t, nil, func(int, pnio.AlarmNotification) (pnio.Status, time.Duration) {
 		return pnio.Status{}, 0
 	})
@@ -177,6 +178,7 @@ func TestAlarmNotTransmittedGivesBackSequence(t *testing.T) {
 // device's AlarmAck timer freed the priority and owed the alarm: the next
 // alarm overtook the late AlarmAck and the first was sent twice.
 func TestAlarmAckLaterThanTimer(t *testing.T) {
+	t.Parallel()
 	late := AlarmAckTimeout + 500*time.Millisecond
 	d, _, got, acked := policyPeerOn(t, nil, func(n int, _ pnio.AlarmNotification) (pnio.Status, time.Duration) {
 		if n == 1 {
@@ -243,6 +245,7 @@ func TestAlarmLateNegativeAck(t *testing.T) {
 // aborts the AR, as a timeout the caller waits for does; it is not owed,
 // and the priority's wait ends with the AR.
 func TestAlarmOutstandingTransportTimeout(t *testing.T) {
+	t.Parallel()
 	h := newRecHandler()
 	d, nd, _, _ := policyPeerOn(t, h, func(int, pnio.AlarmNotification) (pnio.Status, time.Duration) {
 		return pnio.Status{}, 0

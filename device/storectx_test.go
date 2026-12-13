@@ -90,6 +90,7 @@ func TestStoreSaveEndsWithItsRequest(t *testing.T) {
 // deadline (the server's handler timeout) ends, not after StoreTimeout;
 // the request's reservation is held until the save returns.
 func TestStoreSaveBoundByTheRequestDeadline(t *testing.T) {
+	t.Parallel()
 	st, entered, gate := heldSaves()
 	var openOnce sync.Once
 	open := func() { openOnce.Do(func() { close(gate) }) }
