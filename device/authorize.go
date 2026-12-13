@@ -210,6 +210,7 @@ type ARStats struct {
 func (d *Device) Stats() Stats {
 	s := Stats{Callbacks: d.exec.Stats(), Busy: d.busy.Load()}
 	s.Callbacks.Observations = d.obs.Stats()
+	s.Callbacks.SecurityEvents = d.sec.Stats()
 	d.storeMu.Lock()
 	s.Store = d.storeStats
 	s.Store.Uncertain = d.storeFenced
@@ -316,13 +317,14 @@ func (d *Device) decided(r Request, a *ar, st pnio.Status, err error) {
 	d.emit(e)
 }
 
-// emit queues an event for Config.Events on the observation goroutine;
-// one that does not fit is dropped and counted.
+// emit queues an event for Config.Events on the security-event
+// goroutine, apart from the ordinary observations; one that does not fit
+// is dropped and counted in Callbacks.SecurityEvents.
 // Callers check that Config.Events is set.
 func (d *Device) emit(e Event) {
 	f := d.cfg.Events
 	e.Time = time.Now()
-	d.obs.Post(func() { f(e) })
+	d.sec.Post(func() { f(e) })
 }
 
 // recordRefusal returns the error the device answers a refused record operation

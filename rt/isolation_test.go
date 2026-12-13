@@ -38,6 +38,8 @@ func dispatchEnv(t *testing.T) (*vnet.Endpoint, *Consumer, *Consumer) {
 	c2 := NewConsumer(ConsumerConfig{FrameID: 0x8001, DataLength: MinDataLength, Src: macA})
 	d.Add(c1)
 	d.Add(c2)
+	t.Cleanup(c1.Close)
+	t.Cleanup(c2.Close)
 	return epA, c1, c2
 }
 

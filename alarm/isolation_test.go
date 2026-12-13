@@ -4,12 +4,14 @@ package alarm
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/pnio"
 	"github.com/otfabric/go-profinet/vnet"
 )
@@ -76,5 +78,72 @@ func TestCallbackFailuresAreContained(t *testing.T) {
 			waitFor(t, "the ERR", func() bool { return errs.Load() == 1 })
 			_ = eb
 		})
+	}
+}
+
+// TestOnErrMayUseTheEndpoint (C2, C4): OnErr calls its own endpoint's
+// methods (Stats, LocalRef, SendErr, Send) and finally Close; none of
+// them waits for the OnErr call it is made from, and Close returns
+// within its bound.
+func TestOnErrMayUseTheEndpoint(t *testing.T) {
+	n := vnet.New(10)
+	t.Cleanup(func() { _ = n.Close() })
+	a, b := newSide(t, n, 0xA), newSide(t, n, 0xB)
+	type result struct {
+		took  time.Duration
+		ref   uint16
+		errs  []error
+		after error
+	}
+	done := make(chan result, 1)
+	var x *Endpoint
+	var once sync.Once
+	ready := make(chan struct{})
+	x = b.open(t, EndpointConfig{High: true, LocalRef: 2, RemoteRef: 1, RemoteMAC: a.mac, Timeout: 100 * time.Millisecond, Retries: 1,
+		OnErr: func(pnio.Status) {
+			<-ready
+			once.Do(func() {
+				start := time.Now()
+				var r result
+				_ = x.Stats()
+				r.ref = x.LocalRef()
+				// Each call its own context: one that runs to its deadline
+				// leaves the next its full time.
+				call := func(f func(context.Context) error) error {
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					return f(ctx)
+				}
+				r.errs = append(r.errs, call(func(ctx context.Context) error {
+					return x.SendErr(ctx, pnio.Status{Code: 0xCF, Decode: 0x81, Code1: 0xFD, Code2: 0x05})
+				}))
+				r.errs = append(r.errs, call(func(ctx context.Context) error { return x.Send(ctx, []byte("from OnErr")) }))
+				x.Close()
+				r.after = call(func(ctx context.Context) error { return x.Send(ctx, []byte{1}) })
+				r.took = time.Since(start)
+				done <- r
+			})
+		}})
+	close(ready)
+	ex := a.open(t, EndpointConfig{High: true, LocalRef: 1, RemoteRef: 2, RemoteMAC: b.mac, Timeout: time.Second, Retries: 3})
+	if err := ex.transmit(context.Background(), &PDU{Type: PDUErr, VarPart: []byte{0xCF, 0x81, 0xFD, 0x05}}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.ref != 2 {
+			t.Fatalf("LocalRef from OnErr %d", r.ref)
+		}
+		// Close does not wait for the OnErr call it is made from: the
+		// calls before it are bounded by their context, Close by its own
+		// bound.
+		if r.took > 3*time.Second+closeTimeout {
+			t.Fatalf("the calls from OnErr took %s", r.took)
+		}
+		if !errors.Is(r.after, profinet.ErrClosed) {
+			t.Fatalf("Send after Close from OnErr: %v", r.after)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("OnErr's calls into its endpoint did not return")
 	}
 }

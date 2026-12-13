@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-profinet"
@@ -130,14 +131,24 @@ type Allowlist struct {
 	// ReadRecord, WriteRecord or Reparameterize) is reported on a
 	// goroutine that the call waits for until Refused returns or the
 	// call's context ends; then the call returns its refusal, and Refused
-	// goes on on its own (it may call the Device again). A request of a
+	// goes on on its own (it may call the Device again). At most 16 such
+	// calls of one allow-list run at once, those abandoned included: a
+	// refusal beyond them is logged and not reported. A request of a
 	// controller's own goroutines (the lifecycle of a device, its alarm
-	// handling) is reported on the controller's observation goroutine, in
-	// the order of the refusals, through the bounded queue it shares with
-	// Config.Metrics: none of its goroutines waits for Refused, and a
-	// refusal that does not fit is dropped and counted in
-	// Controller.Callbacks. One that panics or ends its goroutine
-	// (runtime.Goexit) is logged, and the refusal stands.
+	// handling) is reported on a goroutine of the controller's that only
+	// Refused uses, in the order of the refusals, through a queue of 256
+	// refusals of its own: Config.Metrics has another queue and
+	// goroutine, so it cannot take the places of refusals nor, when it
+	// blocks, delay them (refusals are not ordered with Metrics calls).
+	// None of the controller's goroutines waits for Refused; a refusal
+	// that does not fit, because Refused blocks or refusals come faster
+	// than it returns, is dropped and counted in
+	// Controller.Callbacks().SecurityEvents.Dropped. One that panics or
+	// ends its goroutine (runtime.Goexit) is logged and counted in
+	// SecurityEvents.Failed, and the refusal stands. Close delivers the
+	// refusals queued within its bound; past it, a blocked Refused is
+	// abandoned and those still queued are dropped, both counted in
+	// SecurityEvents.
 	Refused func(Refusal)
 }
 
@@ -207,9 +218,14 @@ type allow struct {
 	ops         [OpDCPSet + 1]bool
 	read, write []IndexRange
 	refused     func(Refusal)
-	log         profinet.Logger
+	// running counts the Refused calls on the application's goroutines
+	// that have not returned, abandoned ones included
+	// (maxRefusedRunning).
+	running atomic.Int32
+	log     profinet.Logger
 	// obs, when set, delivers to refused the refusals of the
-	// controller's own goroutines (ownContext), on its goroutine; the
+	// controller's own goroutines (ownContext), on the goroutine of the
+	// controller's security-event queue; the
 	// others reach refused on the caller's goroutine, the application's.
 	obs *guard.Queue[func()]
 }
@@ -219,7 +235,7 @@ type ownKey struct{}
 
 // ownContext returns ctx marked as the context of the controller's own
 // goroutines (a device's lifecycle, its alarm handling): a refusal made
-// on them reaches Refused on the observation goroutine.
+// on them reaches Refused on the security-event goroutine.
 func ownContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, ownKey{}, true)
 }
@@ -326,12 +342,23 @@ func (l *allow) report(ctx context.Context, r Refusal) {
 		l.obs.Post(func() { f(r) })
 		return
 	}
-	// On the caller's goroutine, for as long as the caller's context
-	// lets it wait.
-	if gerr := guard.CallUntil(ctx.Done(), func() { f(r) }); gerr != nil {
+	// On a goroutine of its own, for as long as the caller's context
+	// lets the call wait; at most maxRefusedRunning at once, so that
+	// calls abandoned one after the other do not pile up.
+	if l.running.Add(1) > maxRefusedRunning {
+		l.running.Add(-1)
+		logx.Log(ctx, l.log, logx.Warn, "controller: Allowlist.Refused not called: earlier calls still run", "running", maxRefusedRunning)
+		return
+	}
+	if gerr := guard.CallUntil(ctx.Done(), func() { defer l.running.Add(-1); f(r) }); gerr != nil {
 		logx.Log(ctx, l.log, logx.Warn, "controller: Allowlist.Refused failed", "error", gerr)
 	}
 }
+
+// maxRefusedRunning bounds the Refused calls of an allow-list running at
+// once on behalf of the application's calls, those abandoned when their
+// call's context ended included. The value is the library's choice.
+const maxRefusedRunning = 16
 
 // dcpAllowlist returns the SetAllowlist of the controller's DCP requester
 // for a: nil (every block) when OpDCPSet is allowed without DCPBlocks.
@@ -374,7 +401,9 @@ type RecordClientOptions struct {
 	// restricts nothing. The client keeps a copy.
 	Allowed *Allowlist
 	// Logger receives the client's diagnostics: its refusals. nil logs
-	// nothing.
+	// nothing. The client has no goroutine of its own and no Close: the
+	// Logger is called on the goroutine of the refused call, before that
+	// call returns, so one that blocks holds that call only.
 	Logger profinet.Logger
 }
 

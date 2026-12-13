@@ -5,6 +5,7 @@ package alarm
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -67,4 +68,48 @@ func TestOnDataMaySend(t *testing.T) {
 		got := a.received()
 		return len(got) == 1 && string(got[0]) == "re:ping"
 	})
+}
+
+// TestCloseFromOnData (C4): Close called from OnData returns within its
+// bound of one second (it cannot wait for the call it is made from,
+// which it counts as abandoned); the endpoint is closed, refuses Send,
+// and delivers nothing more.
+func TestCloseFromOnData(t *testing.T) {
+	a, b, _, _ := pair(t, time.Second, 3)
+	var eb2 *Endpoint
+	ready := make(chan struct{})
+	closed := make(chan time.Duration, 1)
+	var calls atomic.Int32
+	eb2 = b.open(t, EndpointConfig{LocalRef: 12, RemoteRef: 11, RemoteMAC: a.mac, Timeout: time.Second, Retries: 3, OnData: func([]byte) {
+		<-ready
+		if calls.Add(1) > 1 {
+			return
+		}
+		start := time.Now()
+		eb2.Close()
+		closed <- time.Since(start)
+	}})
+	close(ready)
+	ea2 := a.open(t, EndpointConfig{LocalRef: 11, RemoteRef: 12, RemoteMAC: b.mac, Timeout: 50 * time.Millisecond, Retries: 1})
+	if err := ea2.Send(context.Background(), []byte("ping")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case took := <-closed:
+		if took > closeTimeout+500*time.Millisecond {
+			t.Fatalf("Close from OnData took %s", took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close from OnData did not return")
+	}
+	if err := eb2.Send(context.Background(), []byte{1}); !errors.Is(err, profinet.ErrClosed) {
+		t.Fatalf("Send after Close from OnData: %v", err)
+	}
+	_ = ea2.Send(context.Background(), []byte("again"))
+	if n := calls.Load(); n != 1 {
+		t.Fatalf("OnData called %d times, the last after Close", n)
+	}
+	if s := eb2.Stats(); s.Abandoned != 1 {
+		t.Fatalf("stats %+v", s)
+	}
 }

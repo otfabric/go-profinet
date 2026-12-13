@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
+	"time"
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/dcp"
@@ -27,10 +29,185 @@ import (
 // method is then counted as abandoned until it returns. ReadRecord and
 // WriteRecord keep their request's reservation (serve.go) until they
 // return.
+//
+// The methods a DCP Set calls (Signal, NameChanged, IPChanged,
+// ResetToFactory, and Config.ApplyIP and SetDHCP through guardApplyIP
+// and guardSetDHCP) run through dcpEffects, within the Set request's
+// context: the device stops waiting for one at the Set's deadline
+// (dcp.Policy.SetTimeout), when the responder answers the Set, and at
+// Close; it is then abandoned, counted until it returns.
 type guardedHandler struct {
 	h   Handler
 	log profinet.Logger
 	x   *guard.Exec
+	fx  *dcpEffects
+	// ar bounds PrmEnd and AlarmAck; nil does not.
+	ar *arCallbacks
+}
+
+// arCallbacks bound the Handler methods that the goroutines of an AR call
+// and stop waiting for when the AR's abort is admitted: PrmEnd and
+// AlarmAck. Each call takes a slot of its budget before it starts and
+// keeps it until it returns, abandoned or not, so that ARs that come and
+// go while such calls ignore their abort leave at most the budget's
+// goroutines behind: MaxARs PrmEnd calls and 2 × MaxARs AlarmAck calls
+// (one per AR and alarm priority), as many as the ARs the device serves
+// at once need. The budgets belong to the device, not to an AR: a call
+// abandoned by one AR still counts when the next one runs. When no slot
+// is free, PrmEnd is not called and the AR is aborted as when it fails;
+// AlarmAck is not called and the acknowledgement is not reported (it is
+// logged).
+type arCallbacks struct {
+	prmEnd, alarmAck *guard.Budget[struct{}]
+}
+
+func newARCallbacks(maxARs int) *arCallbacks {
+	return &arCallbacks{
+		prmEnd:   guard.NewBudget[struct{}](maxARs, maxARs),
+		alarmAck: guard.NewBudget[struct{}](2*maxARs, 2*maxARs),
+	}
+}
+
+// errARCallbackBusy reports a PrmEnd or AlarmAck not called because every
+// slot of its budget is held by a call that still runs, abandoned with
+// its AR.
+var errARCallbackBusy = errors.New("not called: every slot is held by a call that still runs (abandoned with its AR)")
+
+// reserve takes a slot of b for one call; nil b needs none. It returns
+// ctx carrying the slot for guard.CallFor, and the release of the
+// caller's hold.
+func reserve(ctx context.Context, b *guard.Budget[struct{}]) (context.Context, func(), error) {
+	r := b.Reserve(struct{}{})
+	if r == nil {
+		return ctx, nil, errARCallbackBusy
+	}
+	return guard.WithReservation(ctx, r), r.Release, nil
+}
+
+// dcpBound is how long the device waits for an application callback of
+// a DCP Set called outside a Set request's context (never, through the
+// responder): the Set deadline of its policy (SetTimeout, or
+// dcp.DefaultSetTimeout).
+func dcpBound(p dcp.Policy) time.Duration {
+	if p.SetTimeout > 0 {
+		return p.SetTimeout
+	}
+	return dcp.DefaultSetTimeout
+}
+
+// errDCPBusy reports a DCP Set callback not called because one that was
+// abandoned at its deadline still runs.
+var errDCPBusy = errors.New("an abandoned DCP Set callback still runs")
+
+// errDCPLate reports a DCP Set callback that returned after the Set's
+// deadline: the responder answered the Set as not carried out, so its
+// result is not applied.
+var errDCPLate = errors.New("DCP Set callback returned after the Set's deadline")
+
+// dcpEffects runs the application callbacks of DCP Sets, one at a time:
+// each through the device's Exec, waited for until the context of the Set
+// request it belongs to ends (its deadline, or the responder's Close;
+// guardedStation sets it), at most bound without one, and until the Exec
+// stops at Close; past that it is abandoned. One that returns after the
+// Set's context ended is late (errDCPLate): what it returned is not
+// applied. running counts those that have not returned, abandoned ones
+// included. While one runs no other is called (errDCPBusy), and the
+// responder's station refuses every Set with BlockErrorResource
+// (guardedStation): the effect of an abandoned callback (an address
+// applied, a reset) may still happen, and two never run at once.
+type dcpEffects struct {
+	x       *guard.Exec
+	bound   time.Duration
+	running atomic.Int32
+	// set is the context of the Set request in progress, nil between
+	// requests; the responder runs one at a time.
+	set atomic.Pointer[context.Context]
+}
+
+// busy reports whether a DCP Set callback abandoned at its deadline
+// still runs.
+func (fx *dcpEffects) busy() bool { return fx.running.Load() > 0 }
+
+// call runs f, a DCP Set callback, within fx's bound. It returns
+// errDCPBusy without calling f while another still runs, and otherwise
+// the errors of guard.Exec.Call: guard.ErrAbandoned past the bound.
+func (fx *dcpEffects) call(f func()) error {
+	if fx.running.Add(1) != 1 {
+		fx.running.Add(-1)
+		return errDCPBusy
+	}
+	var ctx context.Context
+	if p := fx.set.Load(); p != nil {
+		ctx = *p
+	} else {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), fx.bound)
+		defer cancel()
+	}
+	err := fx.x.Call(ctx.Done(), func() {
+		defer fx.running.Add(-1)
+		f()
+	})
+	if errors.Is(err, guard.ErrStopped) {
+		// f did not start.
+		fx.running.Add(-1)
+	}
+	if err == nil && ctx.Err() != nil {
+		return errDCPLate
+	}
+	return err
+}
+
+// guardedStation is the device's DCP station as the responder sees it
+// (dcp.SetContextStation): the responder's ForSet gives it the context
+// of each Set request, which the request's application callbacks run
+// within (dcpEffects). While a DCP Set callback abandoned at its
+// deadline still runs, it refuses every Set method with
+// BlockErrorResource, the value the responder answers a Set with while
+// another one runs (dcp.Responder.refuseSet); go-profinet's choice.
+type guardedStation struct {
+	station
+	fx  *dcpEffects
+	ctx context.Context
+}
+
+// ForSet returns the station for the Set request whose context is ctx.
+func (s guardedStation) ForSet(ctx context.Context) dcp.Station {
+	s.ctx = ctx
+	return s
+}
+
+// within runs the Set method f within the Set request's context, or
+// refuses it while an abandoned DCP Set callback still runs.
+func (s guardedStation) within(f func() dcp.BlockError) dcp.BlockError {
+	if s.fx.busy() {
+		return dcp.BlockErrorResource
+	}
+	if s.ctx != nil {
+		s.fx.set.Store(&s.ctx)
+		defer s.fx.set.Store(nil)
+	}
+	return f()
+}
+
+func (s guardedStation) SetName(name string, permanent bool) dcp.BlockError {
+	return s.within(func() dcp.BlockError { return s.station.SetName(name, permanent) })
+}
+
+func (s guardedStation) SetIP(ip dcp.IPSuite, permanent bool) dcp.BlockError {
+	return s.within(func() dcp.BlockError { return s.station.SetIP(ip, permanent) })
+}
+
+func (s guardedStation) Signal() dcp.BlockError {
+	return s.within(s.station.Signal)
+}
+
+func (s guardedStation) ResetToFactory(mode uint16) dcp.BlockError {
+	return s.within(func() dcp.BlockError { return s.station.ResetToFactory(mode) })
+}
+
+func (s guardedStation) SetDHCP(p dcp.DHCPParameter, permanent bool) dcp.BlockError {
+	return s.within(func() dcp.BlockError { return s.station.SetDHCP(p, permanent) })
 }
 
 // abandoned reports an error of a call the device stopped waiting for, or
@@ -78,7 +255,16 @@ func (g guardedHandler) PrmEnd(ctx context.Context, ar ARInfo) error {
 
 // prmEnd is PrmEnd that stops waiting when cancel closes.
 func (g guardedHandler) prmEnd(ctx context.Context, cancel <-chan struct{}, ar ARInfo) error {
-	err, gerr := guard.Do(g.x, cancel, func() error { return g.h.PrmEnd(ctx, ar) })
+	rctx := ctx
+	if g.ar != nil {
+		var release func()
+		var err error
+		if rctx, release, err = reserve(ctx, g.ar.prmEnd); err != nil {
+			return err
+		}
+		defer release()
+	}
+	err, gerr := guard.DoFor(rctx, g.x, cancel, func() error { return g.h.PrmEnd(ctx, ar) })
 	if gerr != nil {
 		g.failed("PrmEnd", gerr)
 		return gerr
@@ -109,35 +295,62 @@ func (g guardedHandler) AlarmAck(ar ARInfo, ack pnio.AlarmAck) {
 
 // alarmAck is AlarmAck that stops waiting when cancel closes.
 func (g guardedHandler) alarmAck(cancel <-chan struct{}, ar ARInfo, ack pnio.AlarmAck) {
-	if err := g.x.Call(cancel, func() { g.h.AlarmAck(ar, ack) }); err != nil {
+	rctx := context.Background()
+	if g.ar != nil {
+		var release func()
+		var err error
+		if rctx, release, err = reserve(rctx, g.ar.alarmAck); err != nil {
+			g.log.Warnf("device: Handler.AlarmAck of AR %s %v", ar.UUID, err)
+			return
+		}
+		defer release()
+	}
+	if err := g.x.CallFor(rctx, cancel, func() { g.h.AlarmAck(ar, ack) }); err != nil {
 		g.failed("AlarmAck", err)
 	}
 }
 
+// dcpFailed reports a DCP Set callback that failed, that the device
+// stopped waiting for at the Set's deadline, or that was not called
+// because an abandoned one still runs.
+func (g guardedHandler) dcpFailed(m string, err error) {
+	switch {
+	case errors.Is(err, errDCPBusy):
+		g.log.Warnf("device: Handler.%s not called: %v", m, err)
+	case errors.Is(err, guard.ErrAbandoned), errors.Is(err, errDCPLate):
+		g.log.Warnf("device: Handler.%s: %v: its effect is uncertain", m, err)
+	default:
+		g.failed(m, err)
+	}
+}
+
 func (g guardedHandler) Signal() {
-	if err := g.x.Call(nil, g.h.Signal); err != nil {
-		g.failed("Signal", err)
+	if err := g.fx.call(g.h.Signal); err != nil {
+		g.dcpFailed("Signal", err)
 	}
 }
 
 func (g guardedHandler) ResetToFactory(mode uint16) dcp.BlockError {
-	code, err := guard.Do(g.x, nil, func() dcp.BlockError { return g.h.ResetToFactory(mode) })
-	if err != nil {
-		g.failed("ResetToFactory", err)
+	var code dcp.BlockError
+	if err := g.fx.call(func() { code = g.h.ResetToFactory(mode) }); err != nil {
+		g.dcpFailed("ResetToFactory", err)
+		if errors.Is(err, errDCPBusy) {
+			return dcp.BlockErrorResource
+		}
 		return dcp.BlockErrorSetNotPossible
 	}
 	return code
 }
 
 func (g guardedHandler) NameChanged(name string, permanent bool) {
-	if err := g.x.Call(nil, func() { g.h.NameChanged(name, permanent) }); err != nil {
-		g.failed("NameChanged", err)
+	if err := g.fx.call(func() { g.h.NameChanged(name, permanent) }); err != nil {
+		g.dcpFailed("NameChanged", err)
 	}
 }
 
 func (g guardedHandler) IPChanged(s dcp.IPSuite, permanent bool) {
-	if err := g.x.Call(nil, func() { g.h.IPChanged(s, permanent) }); err != nil {
-		g.failed("IPChanged", err)
+	if err := g.fx.call(func() { g.h.IPChanged(s, permanent) }); err != nil {
+		g.dcpFailed("IPChanged", err)
 	}
 }
 
@@ -161,28 +374,34 @@ func (d *Device) alarmAckCall(a *ar, ack pnio.AlarmAck) {
 	d.handler.AlarmAck(a.info(), ack)
 }
 
-// guardApplyIP and guardSetDHCP wrap the Config callbacks of a DCP Set: one
-// that panics or ends its goroutine refuses the Set.
-func guardApplyIP(x *guard.Exec, f func(dcp.IPSuite, bool) error) func(dcp.IPSuite, bool) error {
+// guardApplyIP and guardSetDHCP wrap the Config callbacks of a DCP Set
+// (through fx): one that panics, ends its goroutine (runtime.Goexit) or
+// does not return within the Set's deadline (dcpBound) refuses the Set;
+// one still running is abandoned, counted until it returns, and may still
+// apply what it was given.
+func guardApplyIP(fx *dcpEffects, f func(dcp.IPSuite, bool) error) func(dcp.IPSuite, bool) error {
 	if f == nil {
 		return nil
 	}
 	return func(s dcp.IPSuite, permanent bool) error {
-		err, gerr := guard.Do(x, nil, func() error { return f(s, permanent) })
-		if gerr != nil {
+		var err error
+		if gerr := fx.call(func() { err = f(s, permanent) }); gerr != nil {
 			return gerr
 		}
 		return err
 	}
 }
 
-func guardSetDHCP(x *guard.Exec, f func(dcp.DHCPParameter, bool) dcp.BlockError) func(dcp.DHCPParameter, bool) dcp.BlockError {
+func guardSetDHCP(fx *dcpEffects, f func(dcp.DHCPParameter, bool) dcp.BlockError) func(dcp.DHCPParameter, bool) dcp.BlockError {
 	if f == nil {
 		return nil
 	}
 	return func(p dcp.DHCPParameter, permanent bool) dcp.BlockError {
-		code, err := guard.Do(x, nil, func() dcp.BlockError { return f(p, permanent) })
-		if err != nil {
+		var code dcp.BlockError
+		if err := fx.call(func() { code = f(p, permanent) }); err != nil {
+			if errors.Is(err, errDCPBusy) {
+				return dcp.BlockErrorResource
+			}
 			return dcp.BlockErrorSetNotPossible
 		}
 		return code

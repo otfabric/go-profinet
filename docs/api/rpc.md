@@ -298,7 +298,7 @@ type Handler interface {
 
 Handler serves the calls of one interface. A returned \*Fault is sent as a FAULT (or REJECT); any other error as a FAULT with StatusFaultUnspec.
 
-The server runs each call of ServeRPC on a goroutine of its own and waits for it. A call that panics or ends its goroutine (runtime.Goexit) is answered with a FAULT with StatusFaultUnspec, whatever it had built: it grants nothing. The failure is logged and counted (ServerStats.HandlerFailures), the activity is answered and free for its next call, the worker is released, and the server goes on. What the handler changed before it failed stays changed: the server cannot undo it.
+The server runs each call of ServeRPC on a goroutine of its own, on one of its workers (ServerOptions.Workers, shared by every activity and every registered interface), and waits for it: calls overlap, one per activity at most. Further complete requests wait for a worker within HandlerTimeout and are then rejected with StatusServerTooBusy. The call's context ends at HandlerTimeout, at the client's CL-RPC cancel and at Close; a handler that ignores it keeps its worker until it returns, and its answer is sent when it does. A handler may call the server's methods, Close included: Close waits at most one second for the calls in progress, not for the one it is called from; past it, they are abandoned, counted in ServerStats.Callbacks until they return, and what they return is not sent. A call that panics or ends its goroutine (runtime.Goexit) is answered with a FAULT with StatusFaultUnspec, whatever it had built: it grants nothing. The failure is logged and counted (ServerStats.HandlerFailures), the activity is answered and free for its next call, the worker is released, and the server goes on. What the handler changed before it failed stays changed: the server cannot undo it.
 
 ### type HandlerFunc
 
@@ -444,6 +444,9 @@ type Server struct {
 
 	// the last value of serverActivity.touched
 
+	// x runs the handlers, so that Close waits for them within its bound
+	// and not for the one it is called from.
+
 }
 ```
 
@@ -471,7 +474,7 @@ BootTime returns the server boot time sent in every packet.
 func (s *Server) Close() error
 ```
 
-Close stops the server and waits for running handlers, whose context is cancelled. It is safe to call more than once and from multiple goroutines, but not from a handler.
+Close stops the server. It cancels the context of the running handlers and waits for them at most one second (handlerCloseTimeout); past it, a handler still running is abandoned: counted in ServerStats.Callbacks until it returns, its answer not sent. It is safe to call more than once and from multiple goroutines, from a handler too, which it does not wait for. Close returns within that second plus the Logger's (see profinet.Logger).
 
 #### func (Server) LocalAddr
 
@@ -547,6 +550,9 @@ type ServerStats struct {
 	// HandlerFailures counts the calls whose handler panicked or ended
 	// its goroutine (runtime.Goexit); each was answered with a FAULT.
 	HandlerFailures uint64
+	// Callbacks counts the handler calls running, and those Close stopped
+	// waiting for (abandoned) until they return.
+	Callbacks profinet.CallbackStats
 }
 ```
 

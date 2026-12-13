@@ -34,9 +34,15 @@ type Exec struct {
 	mu        sync.Mutex
 	running   int
 	abandoned int
-	total     uint64
+	// excused counts the callbacks running that called Excuse (and were
+	// not abandoned since): Quiet does not wait for them.
+	excused int
+	total   uint64
+	// byG are the callbacks running, by the ID of their goroutine
+	// (Excuse).
+	byG map[uint64]*call
 	// quiet is closed while no callback runs that a caller waits for
-	// (running == abandoned).
+	// (running == abandoned + excused).
 	quiet   chan struct{}
 	stop    chan struct{}
 	stopped bool
@@ -49,12 +55,13 @@ type Exec struct {
 func NewExec() *Exec {
 	q := make(chan struct{})
 	close(q)
-	return &Exec{quiet: q, stop: make(chan struct{})}
+	return &Exec{quiet: q, stop: make(chan struct{}), byG: map[uint64]*call{}}
 }
 
 // call is the bookkeeping of one callback.
 type call struct {
-	ended, abandoned bool
+	ended, abandoned, excused bool
+	g                         uint64
 }
 
 // Call runs f on a goroutine of its own and waits for it to end, for
@@ -75,7 +82,7 @@ func (x *Exec) Call(cancel <-chan struct{}, f func()) error {
 		return ErrStopped
 	}
 	x.running++
-	if x.running-x.abandoned == 1 {
+	if x.waitedLocked() == 1 {
 		x.quiet = make(chan struct{})
 	}
 	stop := x.stop
@@ -83,6 +90,12 @@ func (x *Exec) Call(cancel <-chan struct{}, f func()) error {
 	c := &call{}
 	done := make(chan error, 1)
 	go func() {
+		if g := goid(); g != 0 {
+			x.mu.Lock()
+			c.g = g
+			x.byG[g] = c
+			x.mu.Unlock()
+		}
 		returned := false
 		defer func() {
 			var err error
@@ -115,6 +128,10 @@ func (x *Exec) Call(cancel <-chan struct{}, f func()) error {
 		return <-done
 	}
 	c.abandoned = true
+	if c.excused {
+		c.excused = false
+		x.excused--
+	}
 	x.abandoned++
 	x.total++
 	x.quietLocked()
@@ -127,8 +144,14 @@ func (x *Exec) end(c *call) {
 	x.mu.Lock()
 	c.ended = true
 	x.running--
-	if c.abandoned {
+	switch {
+	case c.abandoned:
 		x.abandoned--
+	case c.excused:
+		x.excused--
+	}
+	if c.g != 0 && x.byG[c.g] == c {
+		delete(x.byG, c.g)
 	}
 	x.quietLocked()
 	x.mu.Unlock()
@@ -136,13 +159,46 @@ func (x *Exec) end(c *call) {
 
 // quietLocked closes quiet when no callback runs that a caller waits for.
 func (x *Exec) quietLocked() {
-	if x.running == x.abandoned {
+	if x.waitedLocked() == 0 {
 		select {
 		case <-x.quiet:
 		default:
 			close(x.quiet)
 		}
 	}
+}
+
+// waitedLocked is the number of callbacks running that a caller waits
+// for and that Quiet waits for.
+func (x *Exec) waitedLocked() int {
+	return x.running - x.abandoned - x.excused
+}
+
+// Excuse tells x that the callback running on the calling goroutine, if
+// it is one of x's, calls the Close of its component: Quiet no longer
+// waits for it, as that Close cannot return before Quiet would close.
+// The callback stays counted as running, and its caller still waits for
+// it until it ends, its cancel channel closes or Stop. Excuse reports
+// whether the calling goroutine runs a callback of x. It is safe to call
+// from any goroutine; called from one that runs no callback of x it does
+// nothing.
+func (x *Exec) Excuse() bool {
+	g := goid()
+	if g == 0 {
+		return false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	c := x.byG[g]
+	if c == nil || c.ended {
+		return false
+	}
+	if !c.excused && !c.abandoned {
+		c.excused = true
+		x.excused++
+		x.quietLocked()
+	}
+	return true
 }
 
 // Quiet returns a channel that is closed while no callback runs that a

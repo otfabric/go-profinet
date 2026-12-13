@@ -101,8 +101,9 @@ gap is visible even while a method blocks; a method that panics or calls
 `runtime.Goexit` is counted as failed. `Callbacks.Observations`
 (`profinet.ObservationStats`: `Delivered`, `Dropped`, `Failed`,
 `Abandoned`) of `device.Device.Stats()` and `controller.Controller.Callbacks()`
-counts them; a device shares the queue with `Config.Events` and
-`Handler.StateChanged`.
+counts them; a device shares the queue with `Handler.StateChanged`. The
+security events (`device.Config.Events`, `controller.Allowlist.Refused`)
+have a queue of their own: see [Security-event capacity](#security-event-capacity).
 
 | Callback | Controller | Device |
 |----------|------------|--------|
@@ -125,7 +126,7 @@ keeps Prometheus-style counters this way.
 | `l2.Mux` | `Stats()` | `Received`, `Malformed`, `Unclaimed` (no subscription selected the frame; a subscription with a `Matcher` takes every frame and decides in its `Recv`), `Overflow` (a subscription's queue was full), `Sent` |
 | `l2.Subscription` | `MatcherFailed()` | the frames skipped because the subscription's `Matcher` panicked |
 | `dcp.Client` | `Malformed()` | DCP frames that did not decode |
-| `dcp.Responder` | `Stats()` | `Identify`, `Get`, `Set`, `Malformed`, `Ignored` (not for this station), `RateLimited`, `Refused` (Set blocks refused, including those answered with "resource error" during another requester's transaction), `Callbacks` (`Policy.Authorize` running, and those `Close` abandoned; `Observations`: the `Policy.Audit` events delivered, dropped, failed and abandoned; `Log`) |
+| `dcp.Responder` | `Stats()` | `Identify`, `Get`, `Set`, `Malformed`, `Ignored` (not for this station), `RateLimited`, `Refused` (Set blocks refused, including those answered with "resource error" during another requester's transaction), `Callbacks` (`Policy.Authorize` running, and those `Close` abandoned; `SecurityEvents`: the `Policy.Audit` events delivered, dropped, failed and abandoned; `Observations` stays zero; `Log`) |
 | `lldp.Agent` | `Sent()`, `Malformed()`, `Notifications()`, `LocalFailed()`, `LocalCalls()` | LLDP frames sent, frames that did not decode, the `OnChange` calls (delivered, coalesced as dropped, failed, abandoned), the frames for which `Local` gave no information (it did not return within `LocalTimeout`, panicked, ended its goroutine or still ran), the `Local` calls running and those the agent stopped waiting for |
 | `rpc.Client` | `Malformed()`, `Foreign()` | packets that did not decode, packets for a call from another host than the called one (dropped) |
 | `rpc.Server` | `Stats()` | `Requests`, `Retransmits` (answered from the response cache), `Malformed`, `Rejected`, `Busy` (rejected with `StatusServerTooBusy`: no activity state free, a newer call on an executing activity, or no worker within `HandlerTimeout`), `Cancelled` (calls the client cancelled), `HandlerFailures` (calls whose handler panicked or called `runtime.Goexit`, answered with a FAULT) |
@@ -135,9 +136,9 @@ keeps Prometheus-style counters this way.
 | `rt.Consumer` | `Stats()` | `Received`, `Stale` (cycle counter did not advance), `Malformed`, `WrongSource`, `Expired` (watchdog), `LastCounter`, `Overrun` (updates replaced by a newer one before `OnUpdate` took them), `Failed` (`OnUpdate` calls that panicked or ended their goroutine) |
 | `rt.Task` | `Stats()` | `Cycles`, `Missed`, `MaxLateness`, `MeanLateness`, `MinInterval`, `MaxInterval`: the scheduling jitter of a provider or watchdog |
 | `rt.Dispatcher` | `Unknown()` | cyclic frames for no consumer |
-| `device.Device` | `Stats()` | the `dcp.Responder` and `rpc.Server` counters above, `UnknownFrames` (cyclic frames for no AR), per IOCAR (`ARs`, keyed by `ARInfo.ID`) the `rt.Consumer` and `rt.Provider` counters: output frames from another source, stale, malformed, watchdog expiries; `Callbacks` (`profinet.CallbackStats`): the application callbacks running and those abandoned by an AR's abort, by their request's deadline or by `Close`, the observations (`Metrics`, `Events`, `StateChanged`) and the log entries; `Store` (`device.StoreStats`): the saves of `Config.Store` (saved, failed, refused as busy, reconciled, and whether the store is uncertain); and `Busy`: the RPC requests refused at once because every reservation for application code (6 of the 8 RPC workers, one per source address) or its source's was taken |
+| `device.Device` | `Stats()` | the `dcp.Responder` and `rpc.Server` counters above, `UnknownFrames` (cyclic frames for no AR), per IOCAR (`ARs`, keyed by `ARInfo.ID`) the `rt.Consumer` and `rt.Provider` counters: output frames from another source, stale, malformed, watchdog expiries; `Callbacks` (`profinet.CallbackStats`): the application callbacks running and those abandoned by an AR's abort, by their request's deadline or by `Close`, the ordinary observations (`Metrics`, `StateChanged`: `Observations`), the security events (`Events`: `SecurityEvents`) and the log entries; `Store` (`device.StoreStats`): the saves of `Config.Store` (saved, failed, refused as busy, reconciled, and whether the store is uncertain); and `Busy`: the RPC requests refused at once because every reservation for application code (6 of the 8 RPC workers, one per source address) or its source's was taken |
 | `controller.Device` | `Stats()` | `Connects`, `Aborts`, `Alarms`, `Notifications` (the `OnState` and `OnAlarm` calls: delivered, dropped, failed, abandoned), and the `Provider`, `Consumer` and `Cycle` stats of the current AR |
-| `controller.Controller` | `Callbacks()` | `Observations`: the `Metrics` calls (and `Allowlist.Refused` reports from the controller's own goroutines); `Log` |
+| `controller.Controller` | `Callbacks()` | `Observations`: the `Metrics` calls; `SecurityEvents`: the `Allowlist.Refused` reports from the controller's own goroutines; `Log` |
 | `netstack.Stack` | `Stats()` | `ReceivedIP`, `SentIP`, `BadChecksum`, `Fragments`, `NoSocket`, `Overflow`, `ARPRequests`, `ARPReplys` |
 | `l2/bridge.Bridge` | `Stats(port)` | `Received`, `Sent`, `Local` (delivered to the device), `Forwarded`, `Dropped` (blocked, boundary, full queue), `SendErrs` |
 | `mrp.Entity` | `Status()`, `Notifications()` | role and acting role, state, ring open, blocked ports, `Transitions`, `TestsSent`, `TestsReceived`, `TopologyChanges`, `LinkChanges`, `Forwarded`, `Malformed` (`device.Device.MRPStatus()` on a device); the `OnChange` calls (delivered, coalesced as dropped, failed, abandoned) |
@@ -148,7 +149,7 @@ keeps Prometheus-style counters this way.
 
 - `dcp.Policy.Audit` receives an event for every DCP Set block a device
   applied, refused or rate-limited (its requester, block and outcome), on
-  the responder's observation goroutine.
+  the responder's audit goroutine.
 - `controller.DeviceConfig.OnState(from, to, err)` reports every transition
   of a device's lifecycle with the error of a failure;
   `OnAlarm(AlarmEvent)` every alarm received, after the controller
@@ -167,15 +168,18 @@ keeps Prometheus-style counters this way.
 The facts an application needs for audit records and detection, as typed
 values (policy 1.7, OBS-R02). Every one is opt-in. Since v0.30.0 the
 observations (`Events`, `StateChanged`, `Metrics`, `Policy.Audit`) are
-delivered in their order on the component's observation goroutine through
-a bounded queue that the goroutine that observed them does not wait for
-(ADR-0021 of the engineering standards: drop and count). One that does
-not fit is dropped and counted in `Callbacks.Observations.Dropped`, so a
-gap is visible without the callback; one that panics or calls
+delivered in their order through bounded queues that the goroutine that
+observed them does not wait for (ADR-0021 of the engineering standards:
+drop and count). `Events`, `Policy.Audit` and the queued
+`Allowlist.Refused` have queues of their own, apart from `Metrics` and
+`StateChanged` ([Security-event capacity](#security-event-capacity)). One
+that does not fit is dropped and counted (`Callbacks.SecurityEvents.Dropped`
+for a security event, `Callbacks.Observations.Dropped` for the others), so
+a gap is visible without the callback; one that panics or calls
 `runtime.Goexit` is counted as failed and changes nothing.
 `Allowlist.Refused` and `SetAllowlist.Refused` run on the application's
 goroutine that made the refused call; a refusal on a goroutine of the
-controller is queued as the observations are.
+controller is queued on the controller's security-event queue.
 
 | Fact | Where | Key | Stage it names |
 |---|---|---|---|
@@ -198,6 +202,65 @@ peer (the RPC server writes the answer after the device built it); a
 Release is visible only as the transition to Closed with reason 0. On the
 cyclic path nothing is called: anomalies are counted per AR and read with
 `Device.Stats`, which costs the cyclic goroutines nothing more.
+
+## Security-event capacity
+
+Policy 1.11, OBS-R03: ordinary observations cannot take the capacity the
+security events need to be admitted, nor hold up their delivery. Each
+component delivers its security events through a queue and a goroutine
+of their own:
+
+| Component | Security events (`Callbacks.SecurityEvents`) | Ordinary observations (`Callbacks.Observations`) |
+|---|---|---|
+| `device.Device` (`Stats()`) | `Config.Events` (`EventDecided`, `EventConnectRefused`) | `Config.Metrics`, `Handler.StateChanged` |
+| `controller.Controller` (`Callbacks()`) | `Allowlist.Refused` of the controller's own goroutines (a refusal of a call the application made runs on its goroutine and is not queued) | `Config.Metrics` |
+| `dcp.Responder` (`Stats()`; on a device `Stats().DCP`) | `Policy.Audit` | none (zero) |
+
+- **Admission.** Each queue holds 256 entries (memory: 256 closures per
+  queue) and is delivered by one goroutine, the only one it adds. Posting
+  never waits: the protocol goroutine that observed the fact goes on at
+  once. Ordinary observations go to the other queue, so however many
+  there are, and however long `Metrics` or `StateChanged` blocks, they
+  never take a security event's place.
+- **Saturation.** While a security-event queue is full (its consumer
+  blocks, or events come faster than it returns, for example a peer that
+  sends refused requests in a loop), a new event is dropped and counted in
+  `SecurityEvents.Dropped`; the losses of ordinary observations are counted
+  in `Observations.Dropped` only. The counts are kept by the library and
+  read with `Stats`/`Callbacks`, whether or not a consumer runs. A flood
+  of security events costs no memory beyond the queue, no goroutine and
+  no wait on the protocol path; the DCP responder also limits the audits
+  of unsupported requests per source before they are queued
+  (`AuditsSuppressed`).
+- **Delivery.** One event at a time, in the order of the events of that
+  queue. Security events and ordinary observations are not ordered with
+  each other; join them by their keys (`ARID`, `ARUUID`, the station). A
+  call that panics or calls `runtime.Goexit` is counted in `Failed` and
+  delivery goes on. A blocked security consumer delays only the security
+  events behind it; a blocked ordinary consumer delays no security event.
+  PROFINET mandates no application event or audit delivery, so no
+  protocol ordering is affected: the facts are the library's own optional
+  observations.
+- **Shutdown.** A device's `Close` lets both queues drain while it waits
+  for application code (`CloseTimeout`); a device's and a controller's
+  `Close` then close the two queues together, each with the rest of the
+  library's second, within the one end time (`CloseTimeout` + 1 s), so a
+  blocked `Metrics` does not take the time of the security events, nor
+  the reverse. A DCP responder's `Close` waits at most 1 s for its audit
+  queue. Past the bound, the call in progress is
+  abandoned (`Abandoned`; it ends on its own goroutine) and the entries
+  still queued are dropped (`Dropped`), counted when `Close` returns.
+  Called from a callback, `Close` does not wait for that callback's queue;
+  what is queued behind it is dropped and counted.
+
+Tests: `device/security_events_test.go` (a blocked `Metrics` with more
+ordinary observations than the queue holds while a refused Write and a
+refused Connect are reported; a blocked `Events` while `Metrics` goes on
+and `Close` keeps its bound; a flood of security events),
+`controller/security_events_test.go` (the same two ways for `Metrics`
+and `Allowlist.Refused`), `dcp/authorize_test.go`
+(`TestAuthorizeRefusesEverySetBlock`: audits counted as security events
+only) and `internal/guard/queue_test.go` (`TestCloseAll`).
 
 ## Captures
 

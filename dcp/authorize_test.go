@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/otfabric/go-profinet"
 )
 
 // spyStation is a fakeStation that also takes DHCP options and counts
@@ -113,7 +115,12 @@ func TestAuthorizeRefusesEverySetBlock(t *testing.T) {
 	}
 	// Each Set brings up to 40 events at once into a queue of 256: those
 	// that do not fit are dropped and counted, not lost unnoticed.
-	obs := r.Stats().Callbacks.Observations
+	// They are security events, counted apart from ordinary observations
+	// (OBS-R03); the responder has no ordinary ones.
+	if o := r.Stats().Callbacks.Observations; o != (profinet.ObservationStats{}) {
+		t.Fatalf("audits counted as ordinary observations: %+v", o)
+	}
+	obs := r.Stats().Callbacks.SecurityEvents
 	if denied+int(obs.Dropped) != want || int(obs.Delivered) != denied || int(r.Stats().Refused) != want {
 		t.Fatalf("audited %d dropped %d refused %d, want %d", denied, obs.Dropped, r.Stats().Refused, want)
 	}
@@ -236,7 +243,7 @@ func TestStationAndAuditFailures(t *testing.T) {
 				t.Fatalf("signal after: %v", err)
 			}
 			// Failed is counted once the call has failed, after it started.
-			waitFor(t, "2 audits failed", func() bool { return r.Stats().Callbacks.Observations.Failed == 2 })
+			waitFor(t, "2 audits failed", func() bool { return r.Stats().Callbacks.SecurityEvents.Failed == 2 })
 			if n := audits.Load(); n != 2 {
 				t.Fatalf("%d audits", n)
 			}
@@ -276,7 +283,7 @@ func TestCloseAbandonsAPolicyCallback(t *testing.T) {
 				t.Fatal("Close waits for the policy")
 			}
 			s := r.Stats().Callbacks
-			if which == "Audit" && s.Observations.Abandoned != 1 || which == "Authorize" && (s.Abandoned != 1 || s.AbandonedTotal != 1) {
+			if which == "Audit" && s.SecurityEvents.Abandoned != 1 || which == "Authorize" && (s.Abandoned != 1 || s.AbandonedTotal != 1) {
 				t.Fatalf("after Close %+v", s)
 			}
 			close(gate)

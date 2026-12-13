@@ -236,7 +236,10 @@ type AgentOptions struct {
 	// what the last call that returned in time gave (nothing before the
 	// first). While a call the agent stopped waiting for still runs,
 	// Local is not called again: the agent announces that information
-	// and counts it the same way. Close does not wait for it.
+	// and counts it the same way. It runs without the agent's lock and
+	// may call the agent's methods, Close included. Close does not wait
+	// for it: a call in progress is abandoned and counted (LocalCalls)
+	// until it returns, and what it returns is not announced.
 	Local func() LocalInfo
 	// LocalTimeout bounds the wait for Local; zero means
 	// DefaultLocalTimeout.
@@ -251,7 +254,10 @@ type AgentOptions struct {
 	// call once it returns (they are coalesced). It is never called with
 	// the agent's lock held and may call the agent's methods, Close
 	// included. One that panics or ends its goroutine (runtime.Goexit)
-	// is counted (Notifications) and the next change is reported.
+	// is counted (Notifications) and the next change is reported. Close
+	// waits at most a second for a call in progress; past it the call is
+	// abandoned and counted (Notifications), and the changes not yet
+	// reported are dropped.
 	OnChange func()
 	// Logger receives diagnostics, on a goroutine of the agent through a
 	// bounded queue (profinet.Logger). nil logs nothing.

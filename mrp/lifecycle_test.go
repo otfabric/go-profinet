@@ -70,6 +70,12 @@ var quiet = Profile{Name: "quiet", TopChangeInterval: time.Millisecond, TopChang
 
 func newRig(t *testing.T, role Role, profile Profile, up [2]bool) *rig {
 	t.Helper()
+	return newRigWith(t, role, profile, up, nil)
+}
+
+// newRigWith is newRig with set, if not nil, adjusting the configuration.
+func newRigWith(t *testing.T, role Role, profile Profile, up [2]bool, set func(*Config)) *rig {
+	t.Helper()
 	r := &rig{t: t, sw: &recSwitch{}, mac: ethernet.MAC{0x02, 0x20, 0, 0, 0, 0x10}}
 	var muxes [2]*l2.Mux
 	for i := range muxes {
@@ -87,12 +93,16 @@ func newRig(t *testing.T, role Role, profile Profile, up [2]bool) *rig {
 		m := muxes[i]
 		t.Cleanup(func() { _ = m.Close() })
 	}
-	ent, err := New(Config{Role: role, Ports: muxes, Index: [2]int{0, 1}, Switch: r.sw, MAC: r.mac, Profile: profile, OnChange: func() {
+	cfg := Config{Role: role, Ports: muxes, Index: [2]int{0, 1}, Switch: r.sw, MAC: r.mac, Profile: profile, OnChange: func() {
 		r.changes.Add(1)
 		if f := r.onChange.Load(); f != nil {
 			(*f)()
 		}
-	}})
+	}}
+	if set != nil {
+		set(&cfg)
+	}
+	ent, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -144,7 +144,9 @@ type Config struct {
 	// coalesced). It is never called with the entity's lock held and may
 	// call Status and Close. One that panics or ends its goroutine
 	// (runtime.Goexit) is counted (Notifications) and the next change is
-	// reported.
+	// reported. Close waits at most a second for a call in progress;
+	// past it the call is abandoned and counted (Notifications), and the
+	// changes not yet reported are dropped.
 	OnChange func()
 	// Logger receives diagnostics, on a goroutine of the entity through a
 	// bounded queue (profinet.Logger). nil logs nothing.

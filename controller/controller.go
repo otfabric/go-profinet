@@ -80,7 +80,8 @@ type Config struct {
 	// application code: the OnState and OnAlarm calls still queued for a
 	// device. Close then stops waiting for them: the call in progress is
 	// abandoned, the rest dropped, both counted in Device.Stats, and the
-	// device makes no further call to them. Zero means 5 s.
+	// device makes no further call to them. Device.Close and Close
+	// return within CloseTimeout plus one second. Zero means 5 s.
 	CloseTimeout time.Duration
 }
 
@@ -94,9 +95,12 @@ type Controller struct {
 	// lane delivers the log entries to Config.Logger; nil without one.
 	lane *logx.Lane
 	met  profinet.Metrics
-	// obs delivers Metrics and Allowed.Refused on a goroutine of its own;
-	// nil when the application configured neither.
-	obs    *guard.Queue[func()]
+	// obs delivers Metrics on a goroutine of its own; nil without
+	// Metrics.
+	obs *guard.Queue[func()]
+	// sec delivers Allowed.Refused on another goroutine, so that Metrics
+	// neither fills nor holds it up; nil without Refused.
+	sec    *guard.Queue[func()]
 	allow  *allow
 	object rpc.UUID
 	// rpcPort is cfg.RPCPort, validated by New.
@@ -194,14 +198,18 @@ func New(cfg Config) (*Controller, error) {
 		}
 		cfg.DCP.Allowed = cfg.Allowed.dcpAllowlist()
 	}
-	// Metrics and the allow-list's refusals reach the application on a
-	// goroutine of their own, through a bounded queue: no goroutine of the
-	// controller waits for them.
-	var obs *guard.Queue[func()]
-	if cfg.Metrics != nil || allowed != nil && allowed.refused != nil {
+	// Metrics and the allow-list's refusals reach the application on
+	// goroutines of their own, through bounded queues: no goroutine of
+	// the controller waits for them. The refusals, security events, have
+	// their own queue, which Metrics cannot fill or block (OBS-R03).
+	var obs, sec *guard.Queue[func()]
+	if cfg.Metrics != nil {
 		obs = guard.NewFuncQueue(0, func(err error) { log.Warnf("controller: observation: %v", err) })
 	}
-	allowed.observe(obs)
+	if allowed != nil && allowed.refused != nil {
+		sec = guard.NewFuncQueue(0, func(err error) { log.Warnf("controller: Allowlist.Refused: %v", err) })
+	}
+	allowed.observe(sec)
 	var met profinet.Metrics = profinet.NopMetrics{}
 	if cfg.Metrics != nil {
 		met = guard.ObserveMetrics(cfg.Metrics, obs)
@@ -214,6 +222,7 @@ func New(cfg Config) (*Controller, error) {
 		lane:    lane,
 		met:     met,
 		obs:     obs,
+		sec:     sec,
 		allow:   allowed,
 		object:  pnio.ObjectUUID(cfg.Instance, cfg.DeviceID, cfg.VendorID),
 		mux:     cfg.Mux,
@@ -312,21 +321,32 @@ func (c *Controller) Device(name string) (*Device, bool) {
 }
 
 // Callbacks counts the application callbacks the controller runs, and
-// those it stopped waiting for. Observations counts the Metrics and
-// Allowed.Refused calls; the OnState and OnAlarm calls of each device are
-// counted in its Stats.
+// those it stopped waiting for. Observations counts the Metrics calls,
+// SecurityEvents the Allowed.Refused calls made on the controller's own
+// goroutines, each through a queue of its own; the OnState and OnAlarm
+// calls of each device are counted in its Stats.
 func (c *Controller) Callbacks() profinet.CallbackStats {
-	return profinet.CallbackStats{Observations: c.obs.Stats(), Log: logx.StatsOf(c.lane)}
+	return profinet.CallbackStats{Observations: c.obs.Stats(), SecurityEvents: c.sec.Stats(), Log: logx.StatsOf(c.lane)}
 }
 
 // Close releases every AR and stops the controller. It is safe to call
 // more than once and from multiple goroutines; a call made while another
-// is in progress returns at once, before that one has finished. It closes
-// the devices at once, each as Device.Close does, so it waits for
-// application code at most Config.CloseTimeout, and for the Metrics and
-// the Logger to take the observations and log entries still queued at
-// most one second more; it may be called from OnState or OnAlarm.
+// is in progress returns at once, before that one has finished.
+//
+// Close returns within Config.CloseTimeout plus one second,
+// every wait derived from that one end time. It
+// closes the devices at once, each as Device.Close does, within the same
+// end time: it waits for application code at most CloseTimeout. Then it
+// stops the controller's own components, whose work is the library's and
+// bounded by its own timeouts, and Metrics, Allowed.Refused and the
+// Logger take the observations, refusals and log entries still queued
+// until the end time; the Metrics and the refusals are closed together,
+// so that one blocked does not take the other's time. It may
+// be called from OnState or OnAlarm.
 func (c *Controller) Close() error {
+	start := time.Now()
+	appEnd := start.Add(c.cfg.CloseTimeout)
+	end := appEnd.Add(closeLibraryTimeout)
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -339,18 +359,28 @@ func (c *Controller) Close() error {
 	}
 	c.mu.Unlock()
 	var wg sync.WaitGroup
+	var self *Device
 	for _, d := range devs {
-		wg.Add(1)
-		go func(d *Device) {
-			defer wg.Done()
-			_ = d.Close()
-		}(d)
+		if d.notes.Delivering() {
+			// Called from its OnState or OnAlarm: closed on this
+			// goroutine, so that it does not wait for itself.
+			self = d
+			continue
+		}
+		wg.Go(func() { d.closeBy(appEnd, end) })
 	}
-	wg.Wait()
+	if self != nil {
+		self.closeBy(appEnd, end)
+	}
+	wg.Wait() // each within end
 	c.cancel()
-	c.wg.Wait()
+	// The device lifecycles (stopped above) and the Hello reader, which
+	// ends with c.ctx.
+	guard.Until(guard.Waited(&c.wg), end)
 	if c.rpcSrv != nil {
-		_ = c.rpcSrv.Close()
+		// Its handler answers ApplicationReady and calls no application
+		// code.
+		guard.Until(guard.Ran(func() { _ = c.rpcSrv.Close() }), end)
 	}
 	if c.rpcCli != nil {
 		_ = c.rpcCli.Close()
@@ -367,13 +397,24 @@ func (c *Controller) Close() error {
 	if c.sched != nil {
 		c.sched.Close()
 	}
-	end := time.Now().Add(laneCloseTimeout)
-	c.obs.Close(time.Until(end))
+	// The observations and log entries still queued: at most the
+	// library's second, and not past end.
+	if e := time.Now().Add(closeLibraryTimeout); e.Before(end) {
+		end = e
+	}
+	// Together: a blocked Metrics does not take the time of Refused.
+	guard.CloseAll(time.Until(end), c.sec, c.obs)
 	if c.lane != nil {
 		c.lane.Close(time.Until(end))
 	}
 	return nil
 }
+
+// closeLibraryTimeout is how long Close waits, after CloseTimeout, for
+// the controller's own components and goroutines to stop and for
+// Metrics, Allowed.Refused and the Logger to take the entries still
+// queued.
+const closeLibraryTimeout = time.Second
 
 // allocInputFrameID returns a FrameID for the input CR of a new AR.
 func (c *Controller) allocInputFrameID(cls pnio.RTClass) uint16 {

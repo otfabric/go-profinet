@@ -46,8 +46,8 @@ type RecordRequest struct {
 // Signal, ResetToFactory, NameChanged and IPChanged on the goroutine of
 // the DCP responder. A method may call the methods of the Device that
 // read or set its data (SetInput, Output, ARs, ...), AbortAR, which only
-// requests the abort, and Close, which stops waiting for the method it is
-// called from after Config.CloseTimeout.
+// requests the abort, and Close, which does not wait for the method it
+// is called from (see Device.Close).
 //
 // The device goroutine waits for a method until it returns, with three
 // exceptions: when the AR's abort is admitted, the alarm goroutine stops
@@ -61,7 +61,15 @@ type RecordRequest struct {
 // (a WriteRecord abandoned that way may still store the data). No
 // further call of the AR (or, after Close, of the device) starts. An
 // abandoned ReadRecord or WriteRecord keeps its request's place among the
-// 6 until it returns.
+// 6 until it returns, and so does the Store.Save of an I&M write, which
+// the request's context bounds as well. An abandoned PrmEnd keeps one of
+// MaxARs places, an abandoned AlarmAck one of 2 × MaxARs (the
+// capabilities of the model), until it returns, however many ARs come
+// and go meanwhile: an AR that finds no PrmEnd place is aborted as if
+// PrmEnd had failed, and an acknowledgement that finds no AlarmAck place
+// is logged instead of reported. The DCP methods run one at a time: a
+// Set that arrives while an abandoned one still runs is answered
+// "resource error".
 //
 // Each method of a configured Handler runs on a goroutine of its own while
 // the device goroutine waits for it, so that a method that panics or ends
@@ -94,8 +102,9 @@ type Handler interface {
 	// StateChanged reports the state transitions of the ARs, one at a time
 	// and in the order the ARs went through them, on the device's
 	// observation goroutine after the goroutine that caused the transition
-	// went on. It shares a bounded queue with Metrics and Config.Events:
-	// a transition that does not fit is dropped and counted in
+	// went on. It shares a bounded queue (256) with Metrics, not with
+	// Config.Events, which has its own (Callbacks.SecurityEvents): a
+	// transition that does not fit is dropped and counted in
 	// Stats().Callbacks.Observations, so a gap is visible there; one that
 	// panics or ends its goroutine is counted as failed.
 	StateChanged(ar ARInfo, from, to ARState)

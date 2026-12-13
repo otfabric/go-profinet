@@ -22,6 +22,7 @@ func TestOnUpdateFailedCounted(t *testing.T) {
 // counted.
 func TestOnUpdateOverrun(t *testing.T) {
 	c := NewConsumer(ConsumerConfig{FrameID: 0xC001, DataLength: 4, Src: macA})
+	t.Cleanup(c.Close)
 	gate := make(chan struct{})
 	got := make(chan []byte, 4)
 	first := true

@@ -76,7 +76,14 @@ the device refused with. A `Handler` method that panics or calls
 returned when its request's context ends, answer a Read "read error"
 (0xA0) and a Write "write error" (0xA1); a failing `PrmEnd` aborts the AR
 (reason `AbortUser`) and a failing ResetToFactory is refused with "SET not
-possible by local reasons". A request the device cannot give a
+possible by local reasons". A DCP Set whose decision or effect has not
+returned at `dcp.Policy.SetTimeout` (2 s by default) is answered "SET not
+possible by local reasons" (`BlockErrorSetNotPossible`) for that block and
+every later one, audited as `dcp.AuditTimedOut`; while that abandoned
+callback still runs, every other Set is answered "resource error"
+(`BlockErrorResource`). A `PrmEnd` that finds no free slot (`MaxARs`
+PrmEnd calls running, abandoned ones included) is not called and aborts
+the AR as a failing one does. A request the device cannot give a
 reservation for application code (6 in all, one per source address) is
 refused before any decision: a Read
 or Write with "resource busy" (PNIORW 0xC2), a Connect or Control with

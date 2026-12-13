@@ -54,7 +54,11 @@ counts. Application code is not the component's: `device.Device`,
 `controller.Controller` and `dcp.Responder` run their callbacks through an
 accounted executor (`internal/guard.Exec`), and their `Close` waits for a
 callback only within its bound (`CloseTimeout`, 5 s by default); a callback
-still running then is abandoned and counted, never joined.
+still running then is abandoned and counted, never joined. The
+`Close` of a device or a controller returns within `CloseTimeout` plus one
+second: every wait, its own components' and goroutines' included, derives
+from that one end time, and a `Close` called from a callback does not wait
+for that callback.
 
 | Component | Goroutines |
 |-----------|------------|
@@ -79,7 +83,12 @@ Since v0.30.0, observations (`Metrics`, `device.Config.Events`,
 (`controller.DeviceConfig.OnState` and `OnAlarm`, `lldp` and `mrp`
 `OnChange`, `rt.Consumer.OnUpdate`, `alarm` `OnData` and `OnErr`) are
 delivered on a goroutine of their own through a bounded queue, dropped and
-counted when it is full, recovered and counted when they panic. Decisions
+counted when it is full, recovered and counted when they panic. The
+security events (`device.Config.Events`, `dcp.Policy.Audit`, the queued
+`controller.Allowlist.Refused`) have queues and goroutines apart from the
+ordinary observations, and their losses are counted apart
+(`CallbackStats.SecurityEvents`; OBSERVABILITY.md, Security-event
+capacity). Decisions
 and data the protocol needs (`Authorize`, `ReadRecord`, `WriteRecord`,
 `PrmEnd`, `Store`) run on goroutines of their own bounded by
 their request's context, `StoreTimeout` or `CloseTimeout`, within the

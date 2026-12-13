@@ -83,6 +83,14 @@ type Config struct {
 	// sockets use. nil only records the new suite (and reports it in
 	// DCP); an application on a real interface configures the operating
 	// system itself (Handler.IPChanged is called either way).
+	// It runs for the DCP responder as the Handler's DCP methods do: one
+	// call at a time, on a goroutine of its own, waited for within the
+	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
+	// in time is abandoned (Stats().Callbacks) and the Set answered "SET
+	// not possible"; Sets that arrive while it still runs are answered
+	// "resource error". It may call the Device's methods, Close included,
+	// which does not wait for it; Close abandons it at its bound. One that
+	// panics or ends its goroutine refuses the Set.
 	ApplyIP func(s dcp.IPSuite, permanent bool) error
 	// RPCPort is the port of the RPC server. Zero means 34964.
 	RPCPort int
@@ -109,11 +117,20 @@ type Config struct {
 	Authorize Authorizer
 	// Events receives the security-relevant facts of the device as typed
 	// events: each decision of Authorize, and each Connect it refused. It
-	// is called on the device's observation goroutine, one event at a time
-	// and in their order, through a bounded queue that no protocol
-	// goroutine waits for: an event that does not fit is dropped and
-	// counted in Stats().Callbacks.Observations, as is one whose call
-	// panics or ends its goroutine. nil reports none.
+	// is called on a goroutine of its own, one event at a time and in
+	// their order, through a queue of 256 events that only Events uses
+	// and that no protocol goroutine waits for. Metrics and
+	// Handler.StateChanged go through another queue on another goroutine,
+	// so they cannot take its places, and one that blocks does not delay
+	// Events; events are therefore not ordered with them (join them by
+	// ARID). An event that does not fit, because Events blocks or the
+	// events come faster than it returns, is dropped and counted in
+	// Stats().Callbacks.SecurityEvents.Dropped, as one whose call panics
+	// or ends its goroutine is counted in SecurityEvents.Failed; the
+	// operation it reports is not delayed. Close delivers the events
+	// queued within its bound; past it, a blocked Events call is
+	// abandoned and the events still queued are dropped, both counted in
+	// SecurityEvents. nil reports none.
 	Events func(Event)
 	// IM holds the initial I&M1 to I&M4 records.
 	IM IMData
@@ -149,6 +166,14 @@ type Config struct {
 	// SetDHCP receives a DCP Set of a DHCP option; when it returns
 	// dcp.BlockErrorNone the device reports the new value. nil refuses
 	// every such Set with "option not supported".
+	// It runs for the DCP responder as the Handler's DCP methods do: one
+	// call at a time, on a goroutine of its own, waited for within the
+	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
+	// in time is abandoned (Stats().Callbacks) and the Set answered "SET
+	// not possible"; Sets that arrive while it still runs are answered
+	// "resource error". It may call the Device's methods, Close included,
+	// which does not wait for it; Close abandons it at its bound. One that
+	// panics or ends its goroutine refuses the Set.
 	SetDHCP func(p dcp.DHCPParameter, permanent bool) dcp.BlockError
 	// DCPPolicy restricts the DCP responder: a read-only mode (Set
 	// refused, Identify and Get answered), rate limits per source for
@@ -170,7 +195,11 @@ type Config struct {
 	Store store.Store
 	// StoreTimeout bounds each call of Store; the device stops waiting
 	// for one that takes longer (it is abandoned, and the save counts as
-	// failed). Zero means 5 s.
+	// failed). The calls a record write makes (I&M, CIMSNMPAdjust) also
+	// end with the write's request: its deadline or the controller's
+	// cancel; the request's place among the RPC workers that run
+	// application code stays taken until the call returns. Zero means
+	// 5 s.
 	StoreTimeout time.Duration
 	// StoreKey is the device's key in Store; empty means
 	// DefaultStoreKey. Devices that share a Store need their own keys.
@@ -184,14 +213,17 @@ type Config struct {
 	Logger profinet.Logger
 	// Metrics receives the AR state changes, connects, aborts, record
 	// requests and alarms of the device, on the device's observation
-	// goroutine as Events does. nil collects nothing.
+	// goroutine, through a bounded queue (256) it shares with
+	// Handler.StateChanged and not with Events: losses are counted in
+	// Stats().Callbacks.Observations. nil collects nothing.
 	Metrics profinet.Metrics
 	// CloseTimeout bounds how long Close waits for application code: for
 	// the Handler methods, decisions and Store calls still running when
-	// Close is called and for the observations queued (the StateChanged
-	// reports of the ARs it ends included). Close then stops waiting for
+	// Close is called and for the observations and security events
+	// queued (the StateChanged reports of the ARs it ends included). Close then stops waiting for
 	// them: they are abandoned, counted in Stats().Callbacks until they
-	// return, and what they return is discarded. Zero means 5 s.
+	// return, and what they return is discarded. Close returns within
+	// CloseTimeout plus one second (see Close). Zero means 5 s.
 	CloseTimeout time.Duration
 
 	// rpcTimeout, when a test set it, replaces the RPC server's
@@ -235,14 +267,21 @@ type Device struct {
 	log profinet.Logger
 	// lane delivers the log entries to Config.Logger; nil without one.
 	lane *logx.Lane
-	// obs delivers the observations (Metrics, Events, StateChanged) on a
-	// goroutine of its own; nil when the application configured none.
-	obs     *guard.Queue[func()]
+	// obs delivers the ordinary observations (Metrics, StateChanged) on
+	// a goroutine of its own; nil when the application configured none.
+	obs *guard.Queue[func()]
+	// sec delivers Config.Events on another goroutine, so that the
+	// ordinary observations neither fill nor hold it up; nil without
+	// Events.
+	sec     *guard.Queue[func()]
 	met     profinet.Metrics
 	model   *model.Device
 	apis    []uint32 // of the plugged submodules (model.APIs)
 	handler Handler
-	object  rpc.UUID
+	// dcpFx counts the application callbacks of DCP Sets still running
+	// (guarded.go); the responder's station refuses Sets while one does.
+	dcpFx  *dcpEffects
+	object rpc.UUID
 
 	mux    *l2.Mux
 	dcpR   *dcp.Responder
@@ -385,6 +424,13 @@ type Device struct {
 	// teardownHook, when a test set it before the first abort, runs at the
 	// start of each AR's teardown, on its goroutine.
 	teardownHook func(a *ar)
+	// frameIDHook, when a test set it before the first Connect, runs
+	// when the FrameID id of the AR a is given back.
+	frameIDHook func(a *ar, id uint16)
+	// storeRecordHook, when a test set it, runs in storeRecord between
+	// the check of the submodule's owner and the store, with d.mu and
+	// imgMu (read) held.
+	storeRecordHook func()
 }
 
 // connectStage names a point of a Connect for Device.connectHook.
@@ -478,29 +524,37 @@ func New(cfg Config) (*Device, error) {
 	// the device stops waiting for one at Close's bound (guarded.go). The
 	// defaults are the library's and run as they are.
 	x := guard.NewExec()
+	fx := &dcpEffects{x: x, bound: dcpBound(cfg.DCPPolicy)}
 	var h Handler = NopHandler{}
 	if cfg.Handler != nil {
-		h = guardedHandler{cfg.Handler, log, x}
+		h = guardedHandler{cfg.Handler, log, x, fx, newARCallbacks(cfg.Model.Capabilities.MaxARs)}
 	}
 	// The observations reach the application on a goroutine of their own,
-	// through a bounded queue: no device goroutine waits for them.
-	var obs *guard.Queue[func()]
-	if cfg.Handler != nil || cfg.Metrics != nil || cfg.Events != nil {
+	// through a bounded queue: no device goroutine waits for them. The
+	// security events have a queue and a goroutine of their own, which
+	// the ordinary observations cannot fill or block (OBS-R03).
+	var obs, sec *guard.Queue[func()]
+	if cfg.Handler != nil || cfg.Metrics != nil {
 		obs = guard.NewFuncQueue(0, func(err error) { log.Warnf("device: observation: %v", err) })
+	}
+	if cfg.Events != nil {
+		sec = guard.NewFuncQueue(0, func(err error) { log.Warnf("device: Events: %v", err) })
 	}
 	var met profinet.Metrics = profinet.NopMetrics{}
 	if cfg.Metrics != nil {
 		met = guard.ObserveMetrics(cfg.Metrics, obs)
 	}
-	cfg.ApplyIP = guardApplyIP(x, cfg.ApplyIP)
-	cfg.SetDHCP = guardSetDHCP(x, cfg.SetDHCP)
+	cfg.ApplyIP = guardApplyIP(fx, cfg.ApplyIP)
+	cfg.SetDHCP = guardSetDHCP(fx, cfg.SetDHCP)
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &Device{
 		cfg:        cfg,
 		rpcPort:    rpcPort,
 		log:        log,
+		dcpFx:      fx,
 		lane:       lane,
 		obs:        obs,
+		sec:        sec,
 		met:        met,
 		model:      cfg.Model,
 		apis:       cfg.Model.APIs(),
@@ -558,7 +612,7 @@ func New(cfg Config) (*Device, error) {
 	if cfg.Store != nil {
 		if err := checkStoreKey(d.storeKey); err != nil {
 			cancel()
-			d.closeLane()
+			d.closeLane(time.Now().Add(closeLibraryTimeout))
 			return nil, err
 		}
 		d.loadState()
@@ -611,7 +665,7 @@ func (d *Device) start() error {
 	}
 	// DCP last: once the device can be found, everything a controller
 	// talks to is in place.
-	r, err := dcp.NewResponder(d.mux, station{d}, dcp.ResponderOptions{Logger: d.log, NoResponseDelay: d.cfg.NoResponseDelay, Policy: d.cfg.DCPPolicy})
+	r, err := dcp.NewResponder(d.mux, guardedStation{station: station{d}, fx: d.dcpFx}, dcp.ResponderOptions{Logger: d.log, NoResponseDelay: d.cfg.NoResponseDelay, Policy: d.cfg.DCPPolicy})
 	if err != nil {
 		return err
 	}
@@ -660,19 +714,45 @@ func (d *Device) startHello() {
 // than once and from multiple goroutines; a call made while another is in
 // progress returns at once, before that one has finished.
 //
-// Close waits for application code at most Config.CloseTimeout: the ARs
-// are released and the callbacks still running (the StateChanged reports
-// of the ARs it ends included) may finish within it. Then Close stops
-// waiting: the callbacks still running are abandoned (Stats().Callbacks
-// counts them until they return), and no callback starts any more. Close
-// then stops the device's own goroutines, waits at most one second more
-// for the observations and log entries still queued, and returns; a
-// callback it abandoned, and an observation or Logger call still in
+// Close returns within Config.CloseTimeout plus one second,
+// every wait derived from that one end time:
+//
+//   - For at most CloseTimeout it waits for the ARs to be released and
+//     their ends reported, and for the application code still running:
+//     the Handler methods, decisions and Store calls, and the
+//     observations queued (the StateChanged reports of the ARs it ends
+//     included). Then it stops waiting: the callbacks still running are
+//     abandoned (Stats().Callbacks counts them until they return), and
+//     no callback starts any more.
+//   - In the second after, it stops the device's own components and
+//     goroutines, whose work is the library's and bounded by its own
+//     timeouts (an AR's teardown, an RPC worker that returns once the
+//     callback it ran is abandoned, a timer), and the observations,
+//     security events and log entries still queued reach the
+//     application and the Logger. The ordinary observations and the
+//     security events (Config.Events) are closed together, so that a
+//     blocked Metrics or StateChanged does not take the time of Events,
+//     nor the reverse.
+//
+// A callback it abandoned, and an observation or Logger call still in
 // progress (counted as abandoned), are the only code of the device that
-// may still run, and what a callback returns changes nothing. Close may be called from a Handler
-// method or another callback, and from a goroutine one started: it does
-// not wait for the callback it is called from beyond the bound.
+// may still run when it returns, and what a callback returns changes
+// nothing. Should library work overrun the end time, Close returns
+// nonetheless and that work ends on its own goroutine.
+//
+// Close may be called from a Handler method or another callback, and
+// from a goroutine one started. It does not wait for the callback it is
+// called from: called from a Handler method, a decision or a Store call
+// it does not wait for that call to return, and called from an
+// observation (StateChanged, Events, Metrics) it does not wait for the
+// observations queued behind it on that callback's queue, which are
+// dropped and counted. A
+// callback that waits for a goroutine of its own that calls Close holds
+// it until the bound.
 func (d *Device) Close() error {
+	start := time.Now()
+	appEnd := start.Add(d.cfg.CloseTimeout)
+	end := appEnd.Add(closeLibraryTimeout)
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
@@ -684,6 +764,8 @@ func (d *Device) Close() error {
 		ars = append(ars, a)
 	}
 	d.mu.Unlock()
+	// Called from a callback, Close does not wait for it.
+	d.exec.Excuse()
 	dones := make([]<-chan struct{}, 0, len(ars))
 	for _, a := range ars {
 		if done := d.requestAbort(a, pnio.AbortDeactivated, true); done != nil {
@@ -698,39 +780,37 @@ func (d *Device) Close() error {
 		ars = append(ars, a)
 	}
 	d.mu.Unlock()
-	bound := time.NewTimer(d.cfg.CloseTimeout)
 	inTime := true
 	for _, a := range ars {
-		if inTime {
-			select {
-			case <-a.finished:
-			case <-bound.C:
-				inTime = false
+		if inTime = guard.Until(a.finished, appEnd); !inTime {
+			break
+		}
+	}
+	if inTime {
+		inTime = guard.Until(d.exec.Quiet(), appEnd)
+	}
+	if inTime {
+		// Both queues deliver meanwhile, each on its own goroutine. From
+		// an observation nothing more is delivered on its queue before
+		// it returns.
+		for _, q := range []*guard.Queue[func()]{d.sec, d.obs} {
+			if !q.Delivering() {
+				guard.Until(q.Drained(), appEnd)
 			}
 		}
 	}
-	if inTime {
-		select {
-		case <-d.exec.Quiet():
-		case <-bound.C:
-			inTime = false
-		}
-	}
-	if inTime {
-		select {
-		case <-d.obs.Drained():
-		case <-bound.C:
-		}
-	}
-	bound.Stop()
 	d.exec.Stop()
-	// The teardowns wait for library work only.
+	// From here the device waits for its own work only, until end. The
+	// teardowns release what the ARs hold.
 	for _, done := range dones {
-		<-done
+		if !guard.Until(done, end) {
+			break
+		}
 	}
 	d.cancel()
 	if d.rpcSrv != nil {
-		_ = d.rpcSrv.Close()
+		// Its workers return once the callbacks they ran are abandoned.
+		guard.Until(guard.Ran(func() { _ = d.rpcSrv.Close() }), end)
 	}
 	if d.rpcCli != nil {
 		_ = d.rpcCli.Close()
@@ -741,7 +821,8 @@ func (d *Device) Close() error {
 	}
 	d.closePorts()
 	if d.dcpR != nil {
-		_ = d.dcpR.Close()
+		// Its goroutine returns once the callback it ran is abandoned.
+		guard.Until(guard.Ran(func() { _ = d.dcpR.Close() }), end)
 	}
 	if d.disp != nil {
 		d.disp.Close()
@@ -752,23 +833,29 @@ func (d *Device) Close() error {
 	d.mu.Lock()
 	d.joined = true
 	d.mu.Unlock()
-	d.wg.Wait()
+	// The device's goroutines: the teardowns, the alarms whose AlarmAck
+	// is outstanding, the PrmEnd and plug sequences, the port watchers.
+	guard.Until(guard.Waited(&d.wg), end)
 	if d.sched != nil {
 		d.sched.Close()
 	}
-	d.closeLane()
+	d.closeLane(end)
 	return nil
 }
 
-// laneCloseTimeout is how long Close waits for the Logger and the
-// observations to take the entries still queued.
-const laneCloseTimeout = time.Second
+// closeLibraryTimeout is how long Close waits, after CloseTimeout, for
+// the device's own components and goroutines to stop and for the Logger
+// and the observations to take the entries still queued.
+const closeLibraryTimeout = time.Second
 
 // closeLane delivers the observations and log entries queued, waiting
-// for them at most laneCloseTimeout.
-func (d *Device) closeLane() {
-	end := time.Now().Add(laneCloseTimeout)
-	d.obs.Close(time.Until(end))
+// for them at most closeLibraryTimeout and not past end.
+func (d *Device) closeLane(end time.Time) {
+	if e := time.Now().Add(closeLibraryTimeout); e.Before(end) {
+		end = e
+	}
+	// Together: a blocked Metrics does not take the time of Events.
+	guard.CloseAll(time.Until(end), d.sec, d.obs)
 	if d.lane != nil {
 		d.lane.Close(time.Until(end))
 	}

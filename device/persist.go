@@ -201,17 +201,21 @@ type StoreStats struct {
 
 // persist applies change to a copy of the stored state and saves it; the
 // stored state changes only when the save succeeded. Without a store it
-// does nothing. It must not be called with d.mu held.
+// does nothing. It must not be called with d.mu held. The change has no
+// request: its save is bounded by StoreTimeout and Close only.
 func (d *Device) persist(change func(p *persisted)) error {
 	if d.cfg.Store == nil {
 		return nil
 	}
-	return d.persistApply(change, nil)
+	return d.persistApply(d.ctx, change, nil)
 }
 
 // persistApply saves the stored state with change applied and, once the
 // save succeeded, runs apply (nil: nothing), which makes the change take
-// effect in memory. change and apply run under storeMu, so that the
+// effect in memory. ctx is the context of the request that makes the
+// change (a record write): the store's calls end with it, and the
+// application-code reservation it carries (serve.go) is held until they
+// return, also when the request stopped waiting for them. change and apply run under storeMu, so that the
 // changes that compute from what the device runs with are serialized;
 // the save runs without it. One change is saved at a time: another that
 // comes meanwhile fails at once with errStoreBusy (staging reservation).
@@ -221,7 +225,7 @@ func (d *Device) persist(change func(p *persisted)) error {
 // the store back, once no save runs any more, and restored the state it
 // runs with (reconcile). The device publishes only what was saved.
 // Without a store, change and apply run as they would with one.
-func (d *Device) persistApply(change func(p *persisted), apply func()) error {
+func (d *Device) persistApply(ctx context.Context, change func(p *persisted), apply func()) error {
 	d.storeMu.Lock()
 	if d.cfg.Store == nil {
 		defer d.storeMu.Unlock()
@@ -232,7 +236,7 @@ func (d *Device) persistApply(change func(p *persisted), apply func()) error {
 		}
 		return nil
 	}
-	if err := d.reserveLocked(); err != nil {
+	if err := d.reserveLocked(ctx); err != nil {
 		d.storeMu.Unlock()
 		return err
 	}
@@ -253,13 +257,16 @@ func (d *Device) persistApply(change func(p *persisted), apply func()) error {
 		return err
 	}
 	d.storeMu.Unlock()
-	err = d.storeCall(func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, b) })
+	err = d.storeCall(ctx, func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, b) })
 	d.storeMu.Lock()
 	defer d.storeMu.Unlock()
 	d.storeSaving = false
 	if err != nil {
 		d.storeStats.Failed++
-		d.storeFenced = true
+		// A save that never started leaves the store as it was.
+		if !errors.Is(err, errStoreNotRun) {
+			d.storeFenced = true
+		}
 		d.log.Warnf("device: save state %q: %v", d.storeKey, err)
 		return fmt.Errorf("device: save state: %w", err)
 	}
@@ -275,7 +282,7 @@ func (d *Device) persistApply(change func(p *persisted), apply func()) error {
 // reserveLocked takes the store for one change, reconciling it first
 // when a failed save left it uncertain. Called with storeMu held, which
 // it releases while it reconciles.
-func (d *Device) reserveLocked() error {
+func (d *Device) reserveLocked(ctx context.Context) error {
 	if d.storeSaving || d.storeFenced && d.storeRunning > 0 {
 		d.storeStats.Busy++
 		return errStoreBusy
@@ -285,7 +292,7 @@ func (d *Device) reserveLocked() error {
 		return nil
 	}
 	d.storeMu.Unlock()
-	err := d.reconcile()
+	err := d.reconcile(ctx)
 	d.storeMu.Lock()
 	if err != nil {
 		d.storeSaving = false
@@ -301,12 +308,12 @@ func (d *Device) reserveLocked() error {
 // not hold the state the device runs with (savedRaw; nothing when the
 // device never saved or loaded one), restores that state. The caller
 // holds the reservation; no save runs.
-func (d *Device) reconcile() error {
+func (d *Device) reconcile(ctx context.Context) error {
 	d.storeMu.Lock()
 	want := d.savedRaw
 	d.storeMu.Unlock()
 	var got []byte
-	err := d.storeCall(func(ctx context.Context) error {
+	err := d.storeCall(ctx, func(ctx context.Context) error {
 		var err error
 		got, err = d.cfg.Store.Load(ctx, d.storeKey)
 		return err
@@ -322,23 +329,32 @@ func (d *Device) reconcile() error {
 		return nil
 	}
 	if want == nil {
-		return d.storeCall(func(ctx context.Context) error { return d.cfg.Store.Delete(ctx, d.storeKey) })
+		return d.storeCall(ctx, func(ctx context.Context) error { return d.cfg.Store.Delete(ctx, d.storeKey) })
 	}
-	return d.storeCall(func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, want) })
+	return d.storeCall(ctx, func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, want) })
 }
 
-// storeCall runs one call of the store as a callback, bounded by
-// StoreTimeout and by Close: one that panics or ends its goroutine
-// fails, and the device stops waiting for one that blocks (it is
-// abandoned, counted in storeRunning until it returns).
-func (d *Device) storeCall(f func(ctx context.Context) error) error {
-	ctx, cancel := context.WithTimeout(d.ctx, d.cfg.StoreTimeout)
+// errStoreNotRun is the error of a store call that did not start: its
+// request had ended, or the device was closed.
+var errStoreNotRun = errors.New("device: store call not started")
+
+// storeCall runs one call of the store as a callback, bounded by the
+// context of the request that makes the change (rctx: its deadline and
+// the client's CL-RPC cancel), by StoreTimeout and by Close: one that
+// panics or ends its goroutine fails, and the device stops waiting for
+// one that blocks (it is abandoned, counted in storeRunning until it
+// returns). The application-code reservation rctx carries is held until
+// the call returns, abandoned or not (guard.DoFor). A call that did not
+// start fails with errStoreNotRun.
+func (d *Device) storeCall(rctx context.Context, f func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(rctx, d.cfg.StoreTimeout)
 	defer cancel()
+	defer context.AfterFunc(d.ctx, cancel)()
 	d.storeMu.Lock()
 	d.storeRunning++
 	d.storeMu.Unlock()
 	started := false
-	err, gerr := guard.Do(d.exec, ctx.Done(), func() error {
+	err, gerr := guard.DoFor(rctx, d.exec, ctx.Done(), func() error {
 		started = true
 		defer func() {
 			d.storeMu.Lock()
@@ -351,6 +367,7 @@ func (d *Device) storeCall(f func(ctx context.Context) error) error {
 		d.storeMu.Lock()
 		d.storeRunning--
 		d.storeMu.Unlock()
+		return fmt.Errorf("%w: %w", errStoreNotRun, gerr)
 	}
 	if gerr != nil {
 		return gerr
@@ -361,9 +378,10 @@ func (d *Device) storeCall(f func(ctx context.Context) error) error {
 // writeIM changes the I&M records, saving them first: a failed save is
 // an application write error and changes nothing; a write that comes
 // while another change is being saved is refused with "resource busy".
-func (d *Device) writeIM(set func(m *IMData)) error {
+// ctx is the write request's (persistApply).
+func (d *Device) writeIM(ctx context.Context, set func(m *IMData)) error {
 	var im IMData
-	err := d.persistApply(func(p *persisted) {
+	err := d.persistApply(ctx, func(p *persisted) {
 		d.mu.Lock()
 		im = d.im
 		d.mu.Unlock()

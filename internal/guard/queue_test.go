@@ -141,3 +141,57 @@ func TestQueueDrainedAndFail(t *testing.T) {
 	<-nq.Drained()
 	q.Close(time.Minute)
 }
+
+// TestCloseAll: queues closed together each get the whole bound, so a
+// queue whose callback blocks does not take the time of another that
+// still delivers; one closed from its own callback does not wait for
+// itself; nil queues are skipped.
+func TestCloseAll(t *testing.T) {
+	gate := make(chan struct{})
+	defer close(gate)
+	entered := make(chan struct{}, 1)
+	blocked := NewFuncQueue(4, nil)
+	blocked.Post(func() { entered <- struct{}{}; <-gate })
+	blocked.Post(func() {})
+	<-entered
+	var got atomic.Int32
+	slow := NewFuncQueue(8, nil)
+	for range 5 {
+		slow.Post(func() { time.Sleep(20 * time.Millisecond); got.Add(1) })
+	}
+	const bound = 300 * time.Millisecond
+	start := time.Now()
+	CloseAll(bound, blocked, nil, slow)
+	if took := time.Since(start); took < bound || took > bound+time.Second {
+		t.Fatalf("CloseAll took %v, want about %v", took, bound)
+	}
+	if got.Load() != 5 || slow.Stats() != (profinet.ObservationStats{Delivered: 5}) {
+		t.Fatalf("slow queue delivered %d, %+v", got.Load(), slow.Stats())
+	}
+	if st := blocked.Stats(); st != (profinet.ObservationStats{Dropped: 1, Abandoned: 1}) {
+		t.Fatalf("blocked queue %+v", st)
+	}
+
+	// From a callback of its own queue: that one is not waited for.
+	self := NewFuncQueue(4, nil)
+	other := NewFuncQueue(4, nil)
+	done := make(chan time.Duration, 1)
+	self.Post(func() {
+		start := time.Now()
+		CloseAll(time.Minute, self, other)
+		done <- time.Since(start)
+	})
+	self.Post(func() {})
+	select {
+	case took := <-done:
+		if took > time.Second {
+			t.Fatalf("CloseAll from a callback took %v", took)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("CloseAll from a callback waited for itself")
+	}
+	<-self.Drained()
+	if st := self.Stats(); st.Dropped != 1 || st.Delivered != 1 {
+		t.Fatalf("self %+v", st)
+	}
+}

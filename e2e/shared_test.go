@@ -225,9 +225,11 @@ func TestSharedOwnershipTimeout(t *testing.T) {
 	})
 	nb.ep.SetLinkUp(false)
 	waitOutput(t, dev, 2, []byte{0xC2, 0xC2, 0xC2, 0xC2})
-	if l := len(dev.ARs()); l != 1 {
-		t.Fatalf("%d ARs at the device", l)
-	}
+	// The teardown releases B's submodules before B's AR leaves the
+	// device's ARs (device/abort.go: a Connect that no longer finds the AR
+	// finds its submodules free), so C's outputs can arrive while B is
+	// still listed: wait for B to leave.
+	eventually(t, 5*time.Second, "B's AR gone", func() bool { return len(dev.ARs()) == 1 })
 }
 
 // TestSharedRace: two controllers connect at the same moment and both want

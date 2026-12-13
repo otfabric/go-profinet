@@ -5,10 +5,12 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -274,4 +276,90 @@ func errString(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// TestBlockedOnRecoverHoldsItsLoadOnly (C1): while OnRecover blocks in
+// the Load that found the value corrupt, the Dir serves every other
+// call: a Load, Save and Delete of other keys, and a Load of the same key
+// (which reports the recovery again, to a call that returns at once
+// here). The blocked Load returns the previous version once OnRecover
+// does.
+func TestBlockedOnRecoverHoldsItsLoadOnly(t *testing.T) {
+	ctx := context.Background()
+	gate, entered := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	d := openDir(t, DirOptions{NoSync: true, OnRecover: func(string, error) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(entered)
+			<-gate
+		}
+	}})
+	for _, v := range []string{"v1", "v2"} {
+		if err := d.Save(ctx, "k", []byte(v)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.Save(ctx, "other", []byte("o")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(d.Path(), "k.v")); err != nil {
+		t.Fatal(err)
+	}
+	blocked := make(chan error, 1)
+	go func() {
+		v, err := d.Load(ctx, "k")
+		if err == nil && string(v) != "v1" {
+			err = errors.New("loaded " + string(v))
+		}
+		blocked <- err
+	}()
+	select {
+	case <-entered:
+	case <-time.After(10 * time.Second):
+		t.Fatal("OnRecover was not called")
+	}
+	others := make(chan error, 1)
+	go func() {
+		if v, err := d.Load(ctx, "other"); err != nil || string(v) != "o" {
+			others <- fmt.Errorf("Load other: %q, %w", v, err)
+			return
+		}
+		if err := d.Save(ctx, "new", []byte("n")); err != nil {
+			others <- err
+			return
+		}
+		if err := d.Delete(ctx, "other"); err != nil {
+			others <- err
+			return
+		}
+		if v, err := d.Load(ctx, "k"); err != nil || string(v) != "v1" {
+			others <- fmt.Errorf("Load k again: %q, %w", v, err)
+			return
+		}
+		others <- nil
+	}()
+	select {
+	case err := <-others:
+		if err != nil {
+			t.Fatalf("while OnRecover blocks: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Dir waits for OnRecover")
+	}
+	select {
+	case err := <-blocked:
+		t.Fatalf("the Load whose OnRecover blocks returned (%v)", err)
+	default:
+	}
+	close(gate)
+	select {
+	case err := <-blocked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the Load did not return once OnRecover did")
+	}
 }

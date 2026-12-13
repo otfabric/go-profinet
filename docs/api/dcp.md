@@ -129,6 +129,12 @@ const (
 Limits and defaults of a Hello sequence. Vendor documents give a default interval of 30 ms and 1 to 15 retries, default 3.
 
 ```go
+const DefaultSetTimeout = 2 * time.Second
+```
+
+DefaultSetTimeout is the Set deadline of a Policy whose SetTimeout is zero. It is go-profinet's choice, derived from DCP requester timing, not a value of IEC 61158-6-10 (not public, not read): go-profinet's own Client waits 1 s for each transmission and retransmits 3 times with the same transaction ID (ClientOptions), which a responder answers with the one response of the Set in progress, so that an answer within 2 s reaches it with two transmissions to spare. A device need not take longer: rt-labs p-net (src/common/pf\_dcp.c, pf\_dcp\_get\_set) sends the Set response once the blocks are parsed, commits afterwards, and flashes the signal LED from a scheduler timer (3 flashes at 1 Hz, PF\_DCP\_SIGNAL\_LED\_NUMBER\_OF\_FLASHES, PF\_DCP\_SIGNAL\_LED\_HALF\_INTERVAL) instead of in the Set. A Signal callback should likewise start the flashing and return.
+
+```go
 const HeaderLen = 10
 ```
 
@@ -144,7 +150,7 @@ MaxDataLen bounds the DCPDataLength of a frame: the payload of a standard Ethern
 const SignalFlashOnce uint16 = 0x0100
 ```
 
-SignalFlashOnce is the signal value of Control/Signal that makes a device flash its LED (the usual 3 Hz for 3 s pattern).
+SignalFlashOnce is the signal value of Control/Signal that makes a device flash its LED ("Flash Once" in Wireshark's PN-DCP dissector). rt-labs p-net flashes it 3 times at 1 Hz, from a scheduler timer it starts while it parses the Set (src/common/pf\_dcp.c, pf\_dcp\_control\_signal\_led, pf\_dcp\_trigger\_signal\_led); IEC 61158-6-10 was not read for the pattern.
 
 ## Variables
 
@@ -248,6 +254,12 @@ const (
 	// rejects Set requests now ([SetGuard]): on an IO-Device, an AR whose
 	// controller set RejectDCPsetRequests exists.
 	AuditRejectedByAR
+	// AuditTimedOut: the Set block was answered with
+	// BlockErrorSetNotPossible because the Set request reached its
+	// deadline (Policy.SetTimeout) before the block's decision or effect
+	// ended, or before the block was taken up. The outcome is uncertain:
+	// a decision or effect still running may yet take effect.
+	AuditTimedOut
 )
 ```
 
@@ -377,6 +389,8 @@ type Client struct {
 
 	// lane delivers the log entries when the client owns it.
 
+	// exec runs SetAllowlist.Refused; Close stops waiting for it.
+
 }
 ```
 
@@ -398,13 +412,21 @@ func (c *Client) Allows(b BlockID) bool
 
 Allows reports whether the client's allow-list (ClientOptions.Allowed) lets a Set carry block b. It is true for every block without one, and for the transaction brackets Control/Start and Control/Stop.
 
+#### func (Client) Callbacks
+
+```go
+func (c *Client) Callbacks() profinet.CallbackStats
+```
+
+Callbacks returns the counts of the application code the client runs: the SetAllowlist.Refused calls running and abandoned, and the entries of its Logger when it owns their delivery.
+
 #### func (Client) Close
 
 ```go
 func (c *Client) Close() error
 ```
 
-Close stops the requester. Pending requests fail with profinet.ErrClosed. It is safe to call more than once and from multiple goroutines.
+Close stops the requester. Pending requests fail with profinet.ErrClosed. It is safe to call more than once and from multiple goroutines. It does not wait for a SetAllowlist.Refused still running: the call it reports for returns, and Refused is counted in Callbacks as abandoned until it returns.
 
 #### func (Client) Get
 
@@ -1052,11 +1074,17 @@ type Policy struct {
 	// Audit receives an event for every Set block (ResetToFactory
 	// included), every refused request and every source that starts being
 	// rate-limited. It is called on a goroutine of the responder, one
-	// event at a time and in their order, through a bounded queue that
-	// no other goroutine of the responder waits for: an event that does
-	// not fit is dropped and counted in
-	// ResponderStats.Callbacks.Observations, as is a call that panics.
-	// The responder also logs each event at Info level.
+	// event at a time and in their order, through a queue of 256 events
+	// that only Audit uses and that no other goroutine of the responder
+	// waits for: an event that does not fit, because Audit blocks or the
+	// events come faster than it returns, is dropped and counted in
+	// ResponderStats.Callbacks.SecurityEvents.Dropped, and a call that
+	// panics or ends its goroutine in SecurityEvents.Failed; the request
+	// it reports is not delayed. Audit events of unsupported requests are
+	// limited per source before they are queued (AuditsSuppressed).
+	// Close delivers the events queued for at most one second; past it, a
+	// blocked Audit is abandoned and the rest dropped, both counted in
+	// SecurityEvents. The responder also logs each event at Info level.
 	Audit func(AuditEvent)
 	// Authorize decides each Set block that passed the read-only mode and
 	// the rate limit, before the responder carries it out: name, IP suite,
@@ -1070,10 +1098,27 @@ type Policy struct {
 	// It is supplemental: it can only refuse what the responder would do.
 	// It runs on the responder's Set goroutine: the responder answers
 	// Identify and Get while it runs, and refuses another requester's Set
-	// with BlockErrorResource; ctx ends when the responder closes. Each
-	// decision is audited (AuditDenied when it refused). nil allows every
-	// block, as before.
+	// with BlockErrorResource; ctx ends when the responder closes and at
+	// the Set request's deadline (SetTimeout). A decision still running at
+	// the deadline is abandoned and refuses (AuditTimedOut), and so does
+	// one that allows after it. Each decision is audited (AuditDenied when
+	// it refused). nil allows every block, as before.
 	Authorize func(ctx context.Context, r SetRequest) error
+	// SetTimeout bounds the time one Set request may spend in
+	// application code: the decisions of Authorize and the Set methods
+	// of the Station (on an IO-Device, Handler.Signal, NameChanged,
+	// IPChanged, ResetToFactory, Config.ApplyIP and SetDHCP). It starts
+	// when the Set request is taken up. At the deadline the request is
+	// answered: the callback still running is abandoned (counted in
+	// ResponderStats.Callbacks until it returns), its block and every
+	// block not yet carried out are answered with
+	// BlockErrorSetNotPossible and audited as AuditTimedOut, and the
+	// request is counted in ResponderStats.TimedOut. Go cannot stop the
+	// abandoned callback: its effect may still happen. Until it returns,
+	// the Set slot stays taken and every further Set is refused with
+	// BlockErrorResource, so that two Set effects never run at once.
+	// Zero means DefaultSetTimeout; a negative value is invalid.
+	SetTimeout time.Duration
 }
 ```
 
@@ -1122,7 +1167,8 @@ type Responder struct {
 	// does not block and is called instead.
 
 	// identifyLim and setLim are the policy's rate limits (nil: none);
-	// only the run goroutine uses them.
+	// unsupportedLim limits the audits of unsupported requests. Only the
+	// run goroutine uses them.
 
 	// txMu guards txSrc, txUntil and the Set in progress (setSrc,
 	// setXid, setting).
@@ -1132,8 +1178,9 @@ type Responder struct {
 	// end (txFor after the requester's last Set): the Sets of other
 	// sources are refused until then.
 
-	// setting is set while a Set request runs on its goroutine, from
-	// setSrc with transaction ID setXid.
+	// setting is set while the Set slot is taken: a Set request runs on
+	// its goroutine, from setSrc with transaction ID setXid, or a
+	// callback it abandoned at its deadline still runs (setSlot).
 
 	// lane, when the responder owns one, delivers its log entries; audits
 	// delivers Policy.Audit (nil without one).
@@ -1230,13 +1277,26 @@ type ResponderStats struct {
 	// Hello is the number of DCP Hello requests sent.
 	Hello uint64
 	// IdentityFailed counts the calls of Station.Identity after a Set
-	// that panicked, ended their goroutine or that Close stopped waiting
-	// for: the responder answers with the snapshot it had.
+	// that panicked, ended their goroutine or that Close or the Set's
+	// deadline stopped waiting for, and the Sets after whose deadline
+	// the identity was not taken again: the responder answers with the
+	// snapshot it had.
 	IdentityFailed uint64
+	// TimedOut counts the Set requests answered at their deadline
+	// (Policy.SetTimeout) with a decision or a Set method still running,
+	// or a block not yet carried out.
+	TimedOut uint64
+	// AuditsSuppressed counts the audit events of unsupported requests
+	// (AuditUnsupported) neither logged nor passed to Policy.Audit
+	// because their source sent more than its share (see
+	// unsupportedAuditLimit).
+	AuditsSuppressed uint64
 	// Callbacks counts the policy's decisions (Policy.Authorize) and the
 	// station's Set methods that run, and those the responder stopped
-	// waiting for when it closed; Callbacks.Observations counts the
-	// Policy.Audit calls and Callbacks.Log the log entries.
+	// waiting for when it closed; Callbacks.SecurityEvents counts the
+	// Policy.Audit calls (Callbacks.Observations stays zero: the
+	// responder has no other observations) and Callbacks.Log the log
+	// entries.
 	Callbacks profinet.CallbackStats
 }
 ```
@@ -1304,8 +1364,16 @@ type SetAllowlist struct {
 	// its code (DHCPParameter.BlockID).
 	Blocks []BlockID
 	// Refused receives a fact for each Set request the allow-list
-	// refused, on the goroutine of the call, before the call returns. It
-	// must not block. One that panics or ends its goroutine
+	// refused. Every Set of a Client is a call of the application (the
+	// Client sends none of its own), so it is reported on a goroutine
+	// that the call waits for until Refused returns, the call's context
+	// ends or the Client closes; then the call returns its refusal, and
+	// Refused goes on on its own, counted in Client.Callbacks as
+	// abandoned until it returns (it may call the Client again). At most
+	// 16 calls run at once, those abandoned included: a refusal beyond
+	// them is logged and not reported. A call
+	// whose context has ended already, or a Client closed, reports
+	// nothing and logs it. One that panics or ends its goroutine
 	// (runtime.Goexit) is logged, and the refusal stands.
 	Refused func(SetRefusal)
 }
@@ -1330,6 +1398,17 @@ type SetBlock struct {
 ```
 
 SetBlock is one block of a Set request.
+
+### type SetContextStation
+
+```go
+type SetContextStation interface {
+	Station
+	ForSet(ctx context.Context) Station
+}
+```
+
+SetContextStation is implemented by a [Station](#type-station) that takes the context of each Set request. The responder calls ForSet on its Set goroutine when it takes a Set request up, before its blocks, and carries the request out with the Station ForSet returns (its Set methods, and RejectSets and SetDHCP when it implements SetGuard and DHCPSetter). ctx ends at the request's deadline (Policy.SetTimeout) and when the responder closes: a Station uses it to stop waiting for what it calls, and to apply nothing that ends after it, whose block the responder answers with BlockErrorSetNotPossible anyway. ForSet runs within the deadline; one that panics, ends its goroutine or does not return in time refuses every block of the request.
 
 ### type SetError
 
@@ -1426,4 +1505,4 @@ type Station interface {
 }
 ```
 
-Station is what a [Responder](#type-responder) answers for: the device's identity and the effect of Set requests. An IO-Device implements it. The responder answers Identify, Get and Hello from a snapshot of the identity, never by calling Identity on its goroutine: NewResponder takes the snapshot on the caller's goroutine, the Set goroutine takes it again after each Set request, and [Responder.SetIdentity](#func-responder-setidentity) replaces it when the identity changes otherwise. The Set methods (and SetGuard.RejectSets) are called on the responder's Set goroutine, one Set request at a time: the responder goes on answering Identify and Get while they run, and refuses another requester's Set with BlockErrorResource until the Set in progress is answered. Close stops waiting for a Set method still running: it is abandoned, counted in ResponderStats.Callbacks until it returns.
+Station is what a [Responder](#type-responder) answers for: the device's identity and the effect of Set requests. An IO-Device implements it. The responder answers Identify, Get and Hello from a snapshot of the identity, never by calling Identity on its goroutine: NewResponder takes the snapshot on the caller's goroutine, the Set goroutine takes it again after each Set request, and [Responder.SetIdentity](#func-responder-setidentity) replaces it when the identity changes otherwise. The Set methods (and SetGuard.RejectSets) are called on the responder's Set goroutine, one Set request at a time: the responder goes on answering Identify and Get while they run, and refuses another requester's Set with BlockErrorResource until the Set in progress is answered. A Set method still running at the Set request's deadline (Policy.SetTimeout) or at Close is abandoned, counted in ResponderStats.Callbacks until it returns, and its block is answered with BlockErrorSetNotPossible; until it returns, every further Set is refused with BlockErrorResource, so the Set methods never run at once.

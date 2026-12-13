@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -71,5 +72,48 @@ func TestRefusedReentrantThroughTheApplicationsLock(t *testing.T) {
 	}
 	if err := <-inner; !errors.Is(err, profinet.ErrNotAllowed) {
 		t.Fatalf("inner Reparameterize: %v", err)
+	}
+}
+
+// TestRefusedAbandonedBounded (C6): refusals of the application's calls
+// one after the other while Refused blocks, each abandoned when its
+// call's context ends, leave at most maxRefusedRunning calls running; the
+// refusals beyond are returned and logged without calling Refused, and
+// once the calls return Refused is called again.
+func TestRefusedAbandonedBounded(t *testing.T) {
+	gate := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(open)
+	var calls, running atomic.Int32
+	log := &textLog{}
+	l, err := newAllow(&Allowlist{Operations: []Operation{OpConnect}, Refused: func(Refusal) {
+		calls.Add(1)
+		running.Add(1)
+		defer running.Add(-1)
+		<-gate
+	}}, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Refusal{Op: OpRead, Station: "dut", Record: Record{Slot: 2, Subslot: 1, Index: 0x10}}
+	for range 3 * maxRefusedRunning {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		err := l.check(ctx, r)
+		cancel()
+		if !errors.Is(err, profinet.ErrNotAllowed) {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if n := calls.Load(); n != maxRefusedRunning {
+		t.Fatalf("%d Refused calls, want %d at most while they run", n, maxRefusedRunning)
+	}
+	if !log.has("Refused not called") {
+		t.Fatal("the calls not made are not logged")
+	}
+	open()
+	waitTrue(t, "the abandoned calls to return", func() bool { return running.Load() == 0 && l.running.Load() == 0 })
+	if err := l.check(context.Background(), r); !errors.Is(err, profinet.ErrNotAllowed) || calls.Load() != maxRefusedRunning+1 {
+		t.Fatalf("after the calls returned: %v, %d calls", err, calls.Load())
 	}
 }

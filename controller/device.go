@@ -115,19 +115,27 @@ type DeviceConfig struct {
 	// OnAlarm receives the alarms of the device after the controller
 	// acknowledged them. OnAlarm and OnState run on the device's
 	// notification goroutine, one call at a time and in the order of the
-	// alarms and state changes, through a bounded queue that no goroutine
-	// of the controller waits for: a call that blocks delays only the
-	// notifications after it. A notification that does not fit is
+	// alarms and state changes, through a bounded queue (256) that no
+	// goroutine of the controller waits for: a call that blocks delays
+	// only the notifications after it, while the device's lifecycle goes
+	// on, reconnects included. The notification goroutine lasts as long
+	// as the Device, so a blocked call is never joined by another one. A
+	// notification that does not fit is
 	// dropped and counted in Stats().Notifications, so a gap is visible
 	// there; one whose call panics or ends its goroutine
 	// (runtime.Goexit) is counted as failed and logged. They may call
 	// any method of the Device and the Controller, Close included: Close
-	// stops waiting for them after Config.CloseTimeout (the call in
-	// progress is then abandoned) and returns.
+	// called from one does not wait for it; called elsewhere, it stops
+	// waiting for them after Config.CloseTimeout (the call in progress is
+	// then abandoned and counted in Stats().Notifications, the
+	// notifications behind it dropped) and returns.
 	OnAlarm func(AlarmEvent)
 	// OnState receives the state changes, on the notification goroutine
 	// as OnAlarm does, before WaitState returns for them. A change whose
-	// notification was dropped does not hold WaitState.
+	// notification was dropped does not hold WaitState. WaitState called
+	// from OnState for the state being reported, or a later one, returns
+	// only when its context ends: that state is notified once OnState
+	// returns.
 	OnState func(from, to State, err error)
 }
 
@@ -247,6 +255,9 @@ type Device struct {
 	stop    chan struct{}
 	stopped chan struct{}
 	once    sync.Once
+	// closeEnd is the end time of Close (UnixNano), set before stop is
+	// closed; zero before.
+	closeEnd atomic.Int64
 	// met is the controller's Metrics.
 	met profinet.Metrics
 }
@@ -725,33 +736,55 @@ func (d *Device) lost(a *arState, err error) error {
 
 // Close releases the AR (when established) and stops the lifecycle. The
 // device is removed from the controller. It is safe to call more than
-// once and from multiple goroutines; every call returns when the
-// lifecycle has stopped.
+// once and from multiple goroutines.
 //
-// Close waits for application code at most Config.CloseTimeout: the
-// OnState and OnAlarm calls still queued may run within it. Then the
-// device stops waiting for them: the call in progress is abandoned and
-// the rest dropped (Stats().Notifications counts them), and the device
-// makes no further call to them; the lifecycle stops and Close returns.
-// So Close may be called from OnState or OnAlarm, or from a goroutine
-// they started.
+// Close returns within Config.CloseTimeout plus one second,
+// every wait derived from that one end time. The
+// lifecycle stops at once: what it still does is the library's, the
+// Release of the AR (bounded by RPCTimeout and by the end time) and the
+// teardown of the AR's cyclic and alarm machinery. The OnState and
+// OnAlarm calls still queued may run until CloseTimeout from the call;
+// then the device stops waiting for them: the call in progress is
+// abandoned and the rest dropped (Stats().Notifications counts them),
+// and the device makes no further call to them. So Close may be called
+// from OnState or OnAlarm, or from a goroutine they started; called from
+// OnState or OnAlarm it does not wait for that call, and the
+// notifications queued behind it are dropped and counted.
 func (d *Device) Close() error {
-	d.once.Do(func() { close(d.stop) })
-	end := time.Now().Add(d.c.cfg.CloseTimeout)
-	t := time.NewTimer(d.c.cfg.CloseTimeout)
-	select {
-	case <-d.stopped:
-	case <-t.C:
-	}
-	t.Stop()
-	<-d.stopped
-	d.notes.Close(time.Until(end))
+	start := time.Now()
+	d.closeBy(start.Add(d.c.cfg.CloseTimeout), start.Add(d.c.cfg.CloseTimeout+closeLibraryTimeout))
+	return nil
+}
+
+// closeBy is Close with the end of the wait for application code
+// (appEnd) and of the whole Close (end).
+func (d *Device) closeBy(appEnd, end time.Time) {
+	d.once.Do(func() {
+		// Before stop: the lifecycle reads it once it sees stop.
+		d.closeEnd.Store(end.UnixNano())
+		close(d.stop)
+	})
+	guard.Until(d.stopped, end)
+	d.notes.Close(time.Until(appEnd))
 	d.c.mu.Lock()
 	if d.c.devices[d.cfg.StationName] == d {
 		delete(d.c.devices, d.cfg.StationName)
 	}
 	d.c.mu.Unlock()
-	return nil
+}
+
+// closeContext returns the context of a call the lifecycle makes as it
+// stops (the Release): its timeout, and no later than the end of Close.
+func (d *Device) closeContext(timeout time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	if e := d.closeEnd.Load(); e != 0 {
+		dctx, dcancel := context.WithDeadline(ctx, time.Unix(0, e))
+		return dctx, func() {
+			dcancel()
+			cancel()
+		}
+	}
+	return ctx, cancel
 }
 
 func (d *Device) stopping() bool {
@@ -1618,7 +1651,7 @@ next:
 
 // release ends the AR with a Release call.
 func (d *Device) release(a *arState) {
-	ctx, cancel := context.WithTimeout(context.Background(), d.cfg.RPCTimeout)
+	ctx, cancel := d.closeContext(d.cfg.RPCTimeout)
 	defer cancel()
 	err := a.records.Control(ctx, pnio.ControlBlock{Type: pnio.BlockReleaseReq, ARUUID: a.uuid, SessionKey: a.sessionKey, Command: pnio.CmdRelease})
 	if err != nil {

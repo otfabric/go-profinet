@@ -79,7 +79,7 @@ func TestPersistState(t *testing.T) {
 		t.Fatalf("%+v", p.IP)
 	}
 	// I&M.
-	if err := d.writeIM(func(m *IMData) { m.IM1.TagFunction = "pump"; m.IM4.Signature[0] = 9 }); err != nil {
+	if err := d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "pump"; m.IM4.Signature[0] = 9 }); err != nil {
 		t.Fatal(err)
 	}
 	if p := stored(t, st, "unit"); p.IM == nil || p.IM.IM1.TagFunction != "pump" || p.IM.IM4[0] != 9 {
@@ -128,7 +128,7 @@ func TestPersistFailures(t *testing.T) {
 	if d.StationName() != "dut" || d.IP() != suite(devIP) || len(d.DHCP()) != 0 {
 		t.Fatalf("changed: %q %s %v", d.StationName(), d.IP(), d.DHCP())
 	}
-	err := d.writeIM(func(m *IMData) { m.IM1.TagFunction = "x" })
+	err := d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "x" })
 	var pe *pnio.StatusError
 	if !errors.As(err, &pe) || pe.Status.Code1 != pnio.RWWriteError {
 		t.Fatalf("I&M: %v", err)
@@ -146,7 +146,7 @@ func TestPersistFailures(t *testing.T) {
 	}
 	// Without a store, I&M writes still apply.
 	d2, _ := newNet(t).device(nil)
-	if err := d2.writeIM(func(m *IMData) { m.IM2.Date = "2026-10-28 10:00" }); err != nil {
+	if err := d2.writeIM(context.Background(), func(m *IMData) { m.IM2.Date = "2026-10-28 10:00" }); err != nil {
 		t.Fatal(err)
 	}
 	if err := d2.persist(func(*persisted) {}); err != nil {

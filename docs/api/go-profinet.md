@@ -106,11 +106,21 @@ type CallbackStats struct {
 	// AbandonedTotal counts every callback abandoned since the component
 	// started.
 	AbandonedTotal uint64
-	// Observations counts the observation callbacks the component
-	// delivers on a goroutine of its own (Metrics, Events, audit events,
-	// change notifications), which none of its protocol goroutines waits
-	// for.
+	// Observations counts the ordinary observation callbacks the
+	// component delivers on a goroutine of its own (Metrics, a device's
+	// Handler.StateChanged), which none of its protocol goroutines waits
+	// for. It does not count the security events.
 	Observations ObservationStats
+	// SecurityEvents counts the security-relevant facts the component
+	// delivers through a queue and a goroutine of their own (a device's
+	// Config.Events, a controller's Allowlist.Refused, a DCP responder's
+	// Policy.Audit), apart from Observations: ordinary observations never
+	// take the places of security events in that queue, a blocked
+	// Metrics or StateChanged does not delay them, and their losses are
+	// counted here only. The queue holds 256 events; while it is full, an
+	// event is dropped and counted in SecurityEvents.Dropped, and the
+	// protocol goroutine that reported it goes on at once.
+	SecurityEvents ObservationStats
 	// Log counts the entries of the component's Logger, which it delivers
 	// the same way.
 	Log ObservationStats
@@ -175,7 +185,7 @@ type Logger interface {
 
 Logger is the logging interface accepted by controllers, devices and the protocol engines. Implement it to integrate any logging library.
 
-Logging is silent by default. A controller and a device call the Logger on a goroutine of their own, through a bounded queue: an entry that does not fit is dropped and the count is logged before the next entry (OBSERVABILITY.md). Components used on their own call it on the protocol path, so there its methods must not block.
+Logging is silent by default. A controller and a device call the Logger on a goroutine of their own, through a bounded queue: an entry that does not fit is dropped and the count is logged before the next entry (OBSERVABILITY.md). Components used on their own (rpc, dcp, lldp, mrp, snmp, the bridge) do the same with a queue of their own. The queue holds 256 entries; the calls of one component never overlap. A Logger that blocks holds only that goroutine: the component goes on, and the entries that do not fit are dropped and counted. Close waits for the queue within the component's own bound and then abandons the call in progress, which ends on its goroutine when the Logger returns; the entries still queued are dropped. The one exception is the Logger of a controller.RecordClient made with NewRecordClientWith: the client has no goroutine, and logs a refusal on the goroutine of the call it refuses, before that call returns. A Logger with a method Enabled(context.Context, slog.Level) bool, or DebugEnabled() bool for Debug only, has the entries of the levels it does not take skipped before they are built (NewSlogLogger's has both).
 
 #### func NewSlogLogger
 
@@ -242,7 +252,7 @@ Metrics is an optional callback interface for observing the application relation
 
 station names the peer: on a controller the device's NameOfStation, on a device the controller's (CMInitiatorStationName). States are the names the controller's State and the device's ARState print.
 
-A controller and a device call the methods on a goroutine of their own, one at a time and in the order of the events, through a bounded queue: no protocol goroutine waits for them, and one that blocks delays only the observations after it. Those that do not fit are dropped and counted in the component's Stats (CallbackStats.Observations), as are methods that panic. Embed [NopMetrics](#type-nopmetrics) to implement only the callbacks you need and to stay compatible when methods are added.
+A controller and a device call the methods on a goroutine of their own, one at a time and in the order of the events, through a bounded queue: no protocol goroutine waits for them, and one that blocks delays only the observations after it. Those that do not fit are dropped and counted in the component's Stats (CallbackStats.Observations), as are methods that panic. The security events of a component have a queue of their own (CallbackStats.SecurityEvents), which Metrics cannot fill or hold up. Embed [NopMetrics](#type-nopmetrics) to implement only the callbacks you need and to stay compatible when methods are added.
 
 ### type NopMetrics
 

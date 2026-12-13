@@ -18,6 +18,7 @@ import (
 	"github.com/otfabric/go-profinet/internal/leakcheck"
 	"github.com/otfabric/go-profinet/pnio"
 	"github.com/otfabric/go-profinet/rpc"
+	"github.com/otfabric/go-profinet/store"
 )
 
 // failSafe bounds every wait of these tests: a barrier that is not
@@ -402,6 +403,16 @@ func (h *blockHandler) ReadRecord(context.Context, RecordRequest) ([]byte, error
 	return []byte{1}, nil
 }
 
+func (h *blockHandler) WriteRecord(context.Context, RecordRequest, []byte) error {
+	h.hold("WriteRecord")
+	return nil
+}
+
+func (h *blockHandler) PrmEnd(context.Context, ARInfo) error {
+	h.hold("PrmEnd")
+	return nil
+}
+
 func (h *blockHandler) AlarmAck(ARInfo, pnio.AlarmAck) { h.hold("AlarmAck") }
 
 func (h *blockHandler) StateChanged(_ ARInfo, _, to ARState) {
@@ -429,13 +440,13 @@ func (s *blockStore) Save(context.Context, string, []byte) error {
 	return nil
 }
 
-// TestCloseAbandonsABlockedCallback (C1, C11): Close returns within its
-// bound while a Handler method, a decision or a store blocks on a device
-// goroutine. The callback is then the only goroutine left, counted as
+// TestCloseAbandonsABlockedCallback (C11): Close returns within its
+// bound while a Handler method, a decision, a store or Metrics blocks on
+// a device goroutine. The callback is then the only goroutine left, counted as
 // abandoned; once it returns nothing is left and the count is back to
 // zero. Its late result changes nothing.
 func TestCloseAbandonsABlockedCallback(t *testing.T) {
-	for _, site := range []string{"ReadRecord", "AlarmAck", "StateChanged", "Authorize", "Save"} {
+	for _, site := range []string{"ReadRecord", "WriteRecord", "PrmEnd", "AlarmAck", "StateChanged", "Authorize", "Save", "Metrics"} {
 		t.Run(site, func(t *testing.T) {
 			before := leakcheck.Snapshot()
 			var d *Device
@@ -457,6 +468,9 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 					if site == "Save" {
 						c.Store = st
 					}
+					if site == "Metrics" {
+						c.Metrics = crossMetrics{at: h.hold}
+					}
 					if site == "Authorize" {
 						c.Authorize = func(_ context.Context, r Request) error {
 							if r.Op == OpRead {
@@ -469,11 +483,22 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				})
 				p := n.peer(d, "192.168.0.2", true)
 				req := p.ioCAR()
-				resp := p.establish(req)
+				var resp *pnio.ConnectResponse
+				if site == "PrmEnd" {
+					if _, err := p.connect(req); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					resp = p.establish(req)
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), failSafe)
 				defer cancel()
 				switch site {
-				case "ReadRecord", "Authorize":
+				case "PrmEnd":
+					go func() { _ = p.prmEnd(req) }()
+				case "WriteRecord":
+					go func() { _ = p.rc.Write(ctx, req.AR.ARUUID, userRecord, []byte{1}) }()
+				case "ReadRecord", "Authorize", "Metrics":
 					go func() { _, _ = p.rc.Read(ctx, req.AR.ARUUID, userRecord, 0) }()
 				case "AlarmAck":
 					p.acknowledging(req, resp)
@@ -481,12 +506,12 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				case "StateChanged":
 					go func() { _ = d.AbortAR(req.AR.ARUUID) }()
 				case "Save":
-					go func() { _ = d.writeIM(func(m *IMData) { m.IM1.TagFunction = "late" }) }()
+					go func() { _ = d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "late" }) }()
 				}
 				within(t, h.entered, "the callback")
 				within(t, closeDevice(d), "Close")
 				s := d.Stats().Callbacks
-				if site == "StateChanged" {
+				if site == "StateChanged" || site == "Metrics" {
 					// Reported on the observation goroutine.
 					if s.Observations.Abandoned != 1 || s.AbandonedTotal != 0 {
 						t.Fatalf("callbacks after Close %+v, want the observation abandoned", s)
@@ -509,7 +534,7 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				t.Fatalf("after the callback returned: %s", leakcheck.Report(left))
 			}
 			want := uint64(1)
-			if site == "StateChanged" {
+			if site == "StateChanged" || site == "Metrics" {
 				want = 0
 			}
 			if s := d.Stats().Callbacks; s.Running != 0 || s.Abandoned != 0 || s.AbandonedTotal != want {
@@ -529,21 +554,27 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 
 // TestCloseFromCallbacks (C4): Close called from a Handler method (on the
 // RPC worker, the alarm goroutine, the transition reporter, the PrmEnd
-// goroutine), from Authorize or from Events returns within its bound; so
-// does the callback.
+// goroutine), from Authorize, Events, Metrics or Store.Save does not wait
+// for the callback it is called from: it returns well within CloseTimeout, where
+// waiting for itself would take all of it (and from an observation one
+// second more).
 func TestCloseFromCallbacks(t *testing.T) {
-	for _, site := range []string{"AlarmAck", "ReadRecord", "WriteRecord", "PrmEnd", "StateChanged", "Authorize", "Events"} {
+	const closeTimeout = 2 * time.Second
+	for _, site := range []string{"AlarmAck", "ReadRecord", "WriteRecord", "PrmEnd", "StateChanged", "Authorize", "Events", "Metrics", "Save"} {
 		t.Run(site, func(t *testing.T) {
 			n := newNet(t)
 			h := newSiteHandler(site)
 			var d *Device
 			returned := make(chan struct{})
+			var took time.Duration
 			h.do = func(ARInfo) {
+				start := time.Now()
 				_ = d.Close()
+				took = time.Since(start)
 				close(returned)
 			}
 			d, _ = n.device(h, func(c *Config) {
-				c.CloseTimeout = 50 * time.Millisecond
+				c.CloseTimeout = closeTimeout
 				c.Authorize = func(_ context.Context, r Request) error {
 					if r.Op == OpRead {
 						h.at("Authorize", r.AR)
@@ -554,6 +585,12 @@ func TestCloseFromCallbacks(t *testing.T) {
 					if e.Op == OpRead {
 						h.at("Events", ARInfo{UUID: e.ARUUID})
 					}
+				}
+				switch site {
+				case "Metrics":
+					c.Metrics = crossMetrics{at: func(string) { h.at("Metrics", ARInfo{}) }}
+				case "Save":
+					c.Store = crossStore{Memory: store.NewMemory(), at: func(string) { h.at("Save", ARInfo{}) }}
 				}
 			})
 			p := n.peer(d, "192.168.0.2", true)
@@ -572,12 +609,17 @@ func TestCloseFromCallbacks(t *testing.T) {
 			case "AlarmAck":
 				p.acknowledging(req, resp)
 				go func() { _ = d.SendAlarm(ctx, Alarm{Type: pnio.AlarmProcess, Slot: 1, Subslot: 1}) }()
-			case "ReadRecord", "Authorize", "Events":
+			case "ReadRecord", "Authorize", "Events", "Metrics":
 				go func() { _, _ = p.rc.Read(ctx, req.AR.ARUUID, userRecord, 0) }()
 			case "WriteRecord":
 				go func() { _ = p.rc.Write(ctx, req.AR.ARUUID, userRecord, []byte{1}) }()
+			case "Save":
+				go func() { _ = d.writeIM(ctx, func(m *IMData) { m.IM1.TagFunction = "close" }) }()
 			}
 			within(t, returned, "Close from "+site)
+			if took >= closeTimeout/2 {
+				t.Fatalf("Close from %s took %s (CloseTimeout %s)", site, took, closeTimeout)
+			}
 			if len(d.ARs()) != 0 {
 				t.Fatal("ARs left after Close")
 			}

@@ -250,7 +250,7 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 		}
 		// The I&M records are saved before they change; concurrent writes
 		// are serialized by the save.
-		return d.writeIM(set)
+		return d.writeIM(ctx, set)
 	case pnio.IndexIM0:
 		return rwErr(pnio.RWAccessDenied)
 	default:
@@ -261,7 +261,7 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 	if handled, err := d.writeMRP(q, data); handled {
 		return err
 	}
-	if handled, err := d.writeSNMPRecord(q, data); handled {
+	if handled, err := d.writeSNMPRecord(ctx, q, data); handled {
 		return err
 	}
 	if !q.Index.IsSubmoduleRecordIndex() {
@@ -593,19 +593,26 @@ func (d *Device) recordOutput(q pnio.ReadReq) ([]byte, error) {
 // AR's abort was admitted or the AR left the device, the AR lost the
 // submodule to another, or the device closed while the Handler ran. The
 // write is then answered with "state conflict" and changes nothing that
-// any AR reads. The check and the store are one step under d.mu, so a
-// write either takes effect before the AR's end or not at all.
+// any AR reads. The checks and the store are one step, under d.mu and
+// the owner table's imgMu (taken in that order; imgMu is never held
+// while another lock is taken), so a write either takes effect before
+// the AR's end or a handover of the submodule, or not at all.
 func (d *Device) storeRecord(ctx context.Context, a *ar, q pnio.WriteReq, data []byte) error {
+	d.mu.Lock()
+	d.imgMu.RLock()
 	owned := a.typ == pnio.ARTypeIOSAR
 	if !owned {
-		o := d.ownerOf(q.Slot, q.Subslot)
+		o := d.owner[key{q.Slot, q.Subslot}]
 		owned = o == nil || owns(o, a)
 	}
-	d.mu.Lock()
+	if h := d.storeRecordHook; h != nil {
+		h()
+	}
 	live := owned && ctx.Err() == nil && !a.ended.Load() && !d.closed && d.ars[a.uuid] == a
 	if live {
 		d.records[recKey{q.Slot, q.Subslot, q.Index}] = append([]byte(nil), data...)
 	}
+	d.imgMu.RUnlock()
 	d.mu.Unlock()
 	if !live {
 		d.log.Infof("device: AR %s: write of record %d/%d %s ended before the Handler returned; not stored", a.uuid, q.Slot, q.Subslot, q.Index)

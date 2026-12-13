@@ -38,11 +38,17 @@ type Policy struct {
 	// Audit receives an event for every Set block (ResetToFactory
 	// included), every refused request and every source that starts being
 	// rate-limited. It is called on a goroutine of the responder, one
-	// event at a time and in their order, through a bounded queue that
-	// no other goroutine of the responder waits for: an event that does
-	// not fit is dropped and counted in
-	// ResponderStats.Callbacks.Observations, as is a call that panics.
-	// The responder also logs each event at Info level.
+	// event at a time and in their order, through a queue of 256 events
+	// that only Audit uses and that no other goroutine of the responder
+	// waits for: an event that does not fit, because Audit blocks or the
+	// events come faster than it returns, is dropped and counted in
+	// ResponderStats.Callbacks.SecurityEvents.Dropped, and a call that
+	// panics or ends its goroutine in SecurityEvents.Failed; the request
+	// it reports is not delayed. Audit events of unsupported requests are
+	// limited per source before they are queued (AuditsSuppressed).
+	// Close delivers the events queued for at most one second; past it, a
+	// blocked Audit is abandoned and the rest dropped, both counted in
+	// SecurityEvents. The responder also logs each event at Info level.
 	Audit func(AuditEvent)
 	// Authorize decides each Set block that passed the read-only mode and
 	// the rate limit, before the responder carries it out: name, IP suite,
@@ -56,11 +62,43 @@ type Policy struct {
 	// It is supplemental: it can only refuse what the responder would do.
 	// It runs on the responder's Set goroutine: the responder answers
 	// Identify and Get while it runs, and refuses another requester's Set
-	// with BlockErrorResource; ctx ends when the responder closes. Each
-	// decision is audited (AuditDenied when it refused). nil allows every
-	// block, as before.
+	// with BlockErrorResource; ctx ends when the responder closes and at
+	// the Set request's deadline (SetTimeout). A decision still running at
+	// the deadline is abandoned and refuses (AuditTimedOut), and so does
+	// one that allows after it. Each decision is audited (AuditDenied when
+	// it refused). nil allows every block, as before.
 	Authorize func(ctx context.Context, r SetRequest) error
+	// SetTimeout bounds the time one Set request may spend in
+	// application code: the decisions of Authorize and the Set methods
+	// of the Station (on an IO-Device, Handler.Signal, NameChanged,
+	// IPChanged, ResetToFactory, Config.ApplyIP and SetDHCP). It starts
+	// when the Set request is taken up. At the deadline the request is
+	// answered: the callback still running is abandoned (counted in
+	// ResponderStats.Callbacks until it returns), its block and every
+	// block not yet carried out are answered with
+	// BlockErrorSetNotPossible and audited as AuditTimedOut, and the
+	// request is counted in ResponderStats.TimedOut. Go cannot stop the
+	// abandoned callback: its effect may still happen. Until it returns,
+	// the Set slot stays taken and every further Set is refused with
+	// BlockErrorResource, so that two Set effects never run at once.
+	// Zero means DefaultSetTimeout; a negative value is invalid.
+	SetTimeout time.Duration
 }
+
+// DefaultSetTimeout is the Set deadline of a Policy whose SetTimeout is
+// zero. It is go-profinet's choice, derived from DCP requester timing,
+// not a value of IEC 61158-6-10 (not public, not read): go-profinet's own
+// Client waits 1 s for each transmission and retransmits 3 times with
+// the same transaction ID (ClientOptions), which a responder answers
+// with the one response of the Set in progress, so that an answer within
+// 2 s reaches it with two transmissions to spare. A device need not take
+// longer: rt-labs p-net (src/common/pf_dcp.c, pf_dcp_get_set) sends the
+// Set response once the blocks are parsed, commits afterwards, and
+// flashes the signal LED from a scheduler timer (3 flashes at 1 Hz,
+// PF_DCP_SIGNAL_LED_NUMBER_OF_FLASHES, PF_DCP_SIGNAL_LED_HALF_INTERVAL)
+// instead of in the Set. A Signal callback should likewise start the
+// flashing and return.
+const DefaultSetTimeout = 2 * time.Second
 
 // SetRequest describes one Set block for Policy.Authorize. It is a
 // description: changing it changes nothing the responder executes.
@@ -108,6 +146,12 @@ func (p Policy) normalize() (Policy, error) {
 	if p.Sources == 0 {
 		p.Sources = defaultSources
 	}
+	if p.SetTimeout < 0 {
+		return p, fmt.Errorf("dcp: %w: SetTimeout %v", profinet.ErrInvalidConfig, p.SetTimeout)
+	}
+	if p.SetTimeout == 0 {
+		p.SetTimeout = DefaultSetTimeout
+	}
 	for _, l := range []RateLimit{p.IdentifyLimit, p.SetLimit} {
 		if l.Rate != l.Rate { // NaN
 			return p, fmt.Errorf("dcp: %w: rate limit NaN", profinet.ErrInvalidConfig)
@@ -140,6 +184,12 @@ const (
 	// rejects Set requests now ([SetGuard]): on an IO-Device, an AR whose
 	// controller set RejectDCPsetRequests exists.
 	AuditRejectedByAR
+	// AuditTimedOut: the Set block was answered with
+	// BlockErrorSetNotPossible because the Set request reached its
+	// deadline (Policy.SetTimeout) before the block's decision or effect
+	// ended, or before the block was taken up. The outcome is uncertain:
+	// a decision or effect still running may yet take effect.
+	AuditTimedOut
 )
 
 func (o AuditOutcome) String() string {
@@ -158,6 +208,8 @@ func (o AuditOutcome) String() string {
 		return "denied"
 	case AuditRejectedByAR:
 		return "rejected-by-ar"
+	case AuditTimedOut:
+		return "timed-out"
 	default:
 		return fmt.Sprintf("AuditOutcome(%d)", uint8(o))
 	}

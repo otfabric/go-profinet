@@ -93,7 +93,7 @@ func TestAuthorizeConnectRefused(t *testing.T) {
 	if len(d.ARs()) != 0 {
 		t.Fatalf("ARs %+v", d.ARs())
 	}
-	<-d.obs.Drained() // Events are delivered on the observation goroutine
+	<-d.sec.Drained() // Events are delivered on the security-event goroutine
 	got := ev.all()
 	if len(got) != 4 {
 		t.Fatalf("events %+v", got)
@@ -255,7 +255,7 @@ func TestAuthorizeRecordAllowed(t *testing.T) {
 	}
 	id := d.ARs()[0].ID
 	var write *Event
-	<-d.obs.Drained()
+	<-d.sec.Drained()
 	for _, e := range ev.all() {
 		if e.Kind == EventDecided && e.Op == OpWrite {
 			write = &e
@@ -528,7 +528,8 @@ func (h failHandler) ResetToFactory(uint16) dcp.BlockError {
 // goroutine returns to the device, and the deciding methods refuse.
 func TestGuardedHandler(t *testing.T) {
 	for _, kind := range []string{"panic", "goexit"} {
-		g := guardedHandler{failHandler{failing(kind)}, profinet.NopLogger(), guard.NewExec()}
+		x := guard.NewExec()
+		g := guardedHandler{failHandler{failing(kind)}, profinet.NopLogger(), x, &dcpEffects{x: x, bound: time.Second}, newARCallbacks(1)}
 		ctx := context.Background()
 		if _, err := g.ReadRecord(ctx, RecordRequest{}); asStatus(err, false).Code1 != pnio.RWReadError {
 			t.Errorf("%s ReadRecord: %v", kind, err)
@@ -546,10 +547,10 @@ func TestGuardedHandler(t *testing.T) {
 		g.Signal()
 		g.NameChanged("x", true)
 		g.IPChanged(dcp.IPSuite{}, true)
-		if err := guardApplyIP(g.x, func(dcp.IPSuite, bool) error { failing(kind)(); return nil })(dcp.IPSuite{}, true); err == nil {
+		if err := guardApplyIP(g.fx, func(dcp.IPSuite, bool) error { failing(kind)(); return nil })(dcp.IPSuite{}, true); err == nil {
 			t.Errorf("%s ApplyIP allowed", kind)
 		}
-		if code := guardSetDHCP(g.x, func(dcp.DHCPParameter, bool) dcp.BlockError { failing(kind)(); return 0 })(dcp.DHCPParameter{}, true); code != dcp.BlockErrorSetNotPossible {
+		if code := guardSetDHCP(g.fx, func(dcp.DHCPParameter, bool) dcp.BlockError { failing(kind)(); return 0 })(dcp.DHCPParameter{}, true); code != dcp.BlockErrorSetNotPossible {
 			t.Errorf("%s SetDHCP: %s", kind, code)
 		}
 	}

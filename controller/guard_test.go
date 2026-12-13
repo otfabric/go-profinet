@@ -60,18 +60,22 @@ func TestCallbackFailures(t *testing.T) {
 }
 
 // TestCloseFromOnState (C4): Device.Close and Controller.Close called from
-// OnState return: they stop waiting for the callback they run in at
-// Config.CloseTimeout, and the lifecycle stops.
+// OnState return without waiting for the callback they run in: well
+// within Config.CloseTimeout, the lifecycle stopped. The OnState is not
+// abandoned (it is the caller); a notification queued behind it is
+// dropped and counted.
 func TestCloseFromOnState(t *testing.T) {
+	const closeTimeout = 2 * time.Second
 	for _, which := range []string{"Device", "Controller"} {
 		t.Run(which, func(t *testing.T) {
 			n := newNet(t)
-			c, _ := n.controller(func(cfg *Config) { cfg.CloseTimeout = 50 * time.Millisecond })
+			c, _ := n.controller(func(cfg *Config) { cfg.CloseTimeout = closeTimeout })
 			n.device(devIP)
 			var cd *Device
 			returned := make(chan struct{})
 			var once sync.Once
 			ready := make(chan struct{})
+			var took time.Duration
 			var err error
 			cd, err = c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(),
 				OnState: func(_, to State, _ error) {
@@ -80,11 +84,13 @@ func TestCloseFromOnState(t *testing.T) {
 					}
 					once.Do(func() {
 						<-ready
+						start := time.Now()
 						if which == "Device" {
 							_ = cd.Close()
 						} else {
 							_ = c.Close()
 						}
+						took = time.Since(start)
 						close(returned)
 					})
 				}})
@@ -97,14 +103,20 @@ func TestCloseFromOnState(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("Close from OnState did not return")
 			}
+			// Waiting for itself would take the whole CloseTimeout.
+			if took >= closeTimeout/2 {
+				t.Fatalf("Close from OnState took %s (CloseTimeout %s)", took, closeTimeout)
+			}
 			if s, _ := cd.State(); s != StateStopped && s != StateRunning {
 				t.Fatalf("state %s", s)
 			}
 			if _, ok := c.Device("dut"); ok {
 				t.Fatal("the device is still on the controller")
 			}
-			if s := cd.Stats().Notifications; s.Abandoned != 1 {
-				t.Fatalf("notifications %+v, want the OnState abandoned", s)
+			// The OnState that called Close is not abandoned: Close did
+			// not wait for it.
+			if s := cd.Stats().Notifications; s.Abandoned != 0 {
+				t.Fatalf("notifications %+v, want none abandoned", s)
 			}
 		})
 	}

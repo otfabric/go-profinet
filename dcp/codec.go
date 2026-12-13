@@ -272,7 +272,11 @@ const (
 )
 
 // SignalFlashOnce is the signal value of Control/Signal that makes a
-// device flash its LED (the usual 3 Hz for 3 s pattern).
+// device flash its LED ("Flash Once" in Wireshark's PN-DCP dissector).
+// rt-labs p-net flashes it 3 times at 1 Hz, from a scheduler timer it
+// starts while it parses the Set (src/common/pf_dcp.c,
+// pf_dcp_control_signal_led, pf_dcp_trigger_signal_led);
+// IEC 61158-6-10 was not read for the pattern.
 const SignalFlashOnce uint16 = 0x0100
 
 // Block is one block of a DCP frame. In responses Info is the BlockInfo,

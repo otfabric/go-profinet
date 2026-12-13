@@ -3,6 +3,7 @@
 package device
 
 import (
+	"context"
 	"fmt"
 
 	"github.com/otfabric/go-profinet/pnio"
@@ -103,7 +104,7 @@ func (d *Device) readSNMPRecord(q pnio.ReadReq) (b []byte, handled bool, err err
 
 // writeSNMPRecord serves a write of CIMSNMPAdjust (CIMSNMPReal is read
 // only).
-func (d *Device) writeSNMPRecord(q pnio.WriteReq, data []byte) (handled bool, err error) {
+func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []byte) (handled bool, err error) {
 	if !d.snmpAdjustable() || (q.Index != pnio.IndexCIMSNMPAdjust && q.Index != pnio.IndexCIMSNMPReal) {
 		return false, nil
 	}
@@ -125,7 +126,7 @@ func (d *Device) writeSNMPRecord(q pnio.WriteReq, data []byte) (handled bool, er
 	// each computes the new access from the one in force, saves it, then
 	// applies it.
 	var next storedSNMP
-	err = d.persistApply(func(p *persisted) {
+	err = d.persistApply(ctx, func(p *persisted) {
 		d.mu.Lock()
 		next = storedSNMP{ReadOnly: d.cfg.SNMP.Community}
 		if d.snmpAdj != nil {
@@ -157,7 +158,7 @@ func (d *Device) writeSNMPRecord(q pnio.WriteReq, data []byte) (handled bool, er
 // resetSNMP returns the SNMP access to the configuration
 // (ResetToFactory of the communication parameters).
 func (d *Device) resetSNMP() error {
-	return d.persistApply(func(p *persisted) { p.SNMP = nil }, func() {
+	return d.persistApply(d.ctx, func(p *persisted) { p.SNMP = nil }, func() {
 		d.mu.Lock()
 		d.snmpAdj = nil
 		d.applySNMPLocked()
