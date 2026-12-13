@@ -33,8 +33,18 @@ func (r *Request) Order() ByteOrder { return r.Header.Order() }
 // a FAULT (or REJECT); any other error as a FAULT with
 // StatusFaultUnspec.
 //
-// The server runs each call of ServeRPC on a goroutine of its own and
-// waits for it. A call that panics or ends its goroutine
+// The server runs each call of ServeRPC on a goroutine of its own, on
+// one of its workers (ServerOptions.Workers, shared by every activity
+// and every registered interface), and waits for it: calls overlap, one
+// per activity at most. Further complete requests wait for a worker
+// within HandlerTimeout and are then rejected with StatusServerTooBusy.
+// The call's context ends at HandlerTimeout, at the client's CL-RPC
+// cancel and at Close; a handler that ignores it keeps its worker until
+// it returns, and its answer is sent when it does. A handler may call
+// the server's methods, Close included: Close waits at most one second
+// for the calls in progress, not for the one it is called from; past it,
+// they are abandoned, counted in ServerStats.Callbacks until they
+// return, and what they return is not sent. A call that panics or ends its goroutine
 // (runtime.Goexit) is answered with a FAULT with StatusFaultUnspec,
 // whatever it had built: it grants nothing. The failure is logged and
 // counted (ServerStats.HandlerFailures), the activity is answered and
@@ -125,6 +135,9 @@ type ServerStats struct {
 	// HandlerFailures counts the calls whose handler panicked or ended
 	// its goroutine (runtime.Goexit); each was answered with a FAULT.
 	HandlerFailures uint64
+	// Callbacks counts the handler calls running, and those Close stopped
+	// waiting for (abandoned) until they return.
+	Callbacks profinet.CallbackStats
 }
 
 // Server serves CL RPC calls on one UDP socket with at-most-once
@@ -146,6 +159,9 @@ type Server struct {
 	clock    uint64 // the last value of serverActivity.touched
 
 	sem chan struct{}
+	// x runs the handlers, so that Close waits for them within its bound
+	// and not for the one it is called from.
+	x *guard.Exec
 
 	requests, retransmits, malformed, rejected, busy, failed, cancelled atomic.Uint64
 
@@ -190,6 +206,7 @@ func NewServer(conn net.PacketConn, owned bool, opts ServerOptions) *Server {
 		handlers: make(map[UUID]registration),
 		acts:     make(map[UUID]*serverActivity),
 		sem:      make(chan struct{}, opts.Workers),
+		x:        guard.NewExec(),
 		ctx:      ctx,
 		cancel:   cancel,
 	}
@@ -223,21 +240,32 @@ func (s *Server) Stats() ServerStats {
 		Cancelled:   s.cancelled.Load(),
 
 		HandlerFailures: s.failed.Load(),
+		Callbacks:       s.x.Stats(),
 	}
 }
 
-// Close stops the server and waits for running handlers, whose context is
-// cancelled. It is safe to call more than once and from multiple
-// goroutines, but not from a handler.
+// Close stops the server. It cancels the context of the running handlers
+// and waits for them at most one second (handlerCloseTimeout); past it,
+// a handler still running is abandoned: counted in ServerStats.Callbacks
+// until it returns, its answer not sent. It is safe to call more than once
+// and from multiple goroutines, from a handler too, which it does not
+// wait for. Close returns within that second plus the Logger's (see
+// profinet.Logger).
 func (s *Server) Close() error {
 	var err error
 	s.once.Do(func() {
+		// Called from a handler, Close does not wait for it.
+		s.x.Excuse()
 		s.cancel()
 		if s.owned {
 			err = s.conn.Close()
 		} else {
 			_ = s.conn.SetReadDeadline(time.Now())
 		}
+		guard.Until(s.x.Quiet(), time.Now().Add(handlerCloseTimeout))
+		// The workers return once the handlers they wait for are
+		// abandoned.
+		s.x.Stop()
 		s.wg.Wait()
 		logx.CloseOwned(s.lane, logCloseTimeout)
 	})
@@ -247,6 +275,10 @@ func (s *Server) Close() error {
 // logCloseTimeout bounds how long Close waits for the Logger to take the
 // entries still queued.
 const logCloseTimeout = time.Second
+
+// handlerCloseTimeout bounds how long Close waits for the handlers in
+// progress.
+const handlerCloseTimeout = time.Second
 
 func (s *Server) sweep() {
 	defer s.wg.Done()
@@ -456,7 +488,13 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 		var out []byte
 		var err error
 		var pkts [][]byte
-		if gerr := guard.Call(func() { out, err = reg.handler.ServeRPC(ctx, req) }); gerr != nil {
+		gerr := s.x.Call(nil, func() { out, err = reg.handler.ServeRPC(ctx, req) })
+		if errors.Is(gerr, guard.ErrAbandoned) || errors.Is(gerr, guard.ErrStopped) {
+			// Close stopped waiting for it, or came first: nothing is
+			// sent.
+			return
+		}
+		if gerr != nil {
 			s.failed.Add(1)
 			logx.Log(ctx, s.log, logx.Warn, "rpc: handler failed", "opnum", h.OpNum, "source", addr, "error", gerr)
 			pkts = s.faultPackets(h, false, StatusFaultUnspec)

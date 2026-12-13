@@ -36,7 +36,9 @@ type SetAllowlist struct {
 	// that the call waits for until Refused returns, the call's context
 	// ends or the Client closes; then the call returns its refusal, and
 	// Refused goes on on its own, counted in Client.Callbacks as
-	// abandoned until it returns (it may call the Client again). A call
+	// abandoned until it returns (it may call the Client again). At most
+	// 16 calls run at once, those abandoned included: a refusal beyond
+	// them is logged and not reported. A call
 	// whose context has ended already, or a Client closed, reports
 	// nothing and logs it. One that panics or ends its goroutine
 	// (runtime.Goexit) is logged, and the refusal stands.
@@ -94,6 +96,11 @@ func (s *setAllow) allows(b BlockID) bool {
 	return s == nil || b == CtrlStart || b == CtrlStop || s.blocks[b]
 }
 
+// maxRefusedRunning bounds the Refused calls of a Client running at once,
+// those abandoned when their call's context ended included. The value is
+// the library's choice.
+const maxRefusedRunning = 16
+
 // Allows reports whether the client's allow-list (ClientOptions.Allowed)
 // lets a Set carry block b. It is true for every block without one, and
 // for the transaction brackets Control/Start and Control/Stop.
@@ -114,8 +121,12 @@ func (c *Client) permitted(ctx context.Context, dst ethernet.MAC, blocks []SetBl
 		if f := c.allow.refused; f != nil {
 			r := SetRefusal{Time: time.Now(), Dst: dst, Block: b.ID, Qualifier: b.Qualifier, Err: err}
 			// On a goroutine of its own, for as long as the caller's
-			// context and the Client let the call wait.
-			if gerr := c.exec.Call(ctx.Done(), func() { f(r) }); gerr != nil {
+			// context and the Client let the call wait; at most
+			// maxRefusedRunning at once, so that calls abandoned one
+			// after the other do not pile up.
+			if n := c.exec.Stats().Running; n >= maxRefusedRunning {
+				logx.Log(ctx, c.log, logx.Warn, "dcp: SetAllowlist.Refused not called: earlier calls still run", "running", n)
+			} else if gerr := c.exec.Call(ctx.Done(), func() { f(r) }); gerr != nil {
 				logx.Log(ctx, c.log, logx.Warn, "dcp: SetAllowlist.Refused failed", "error", gerr)
 			}
 		}

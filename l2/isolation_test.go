@@ -4,6 +4,7 @@ package l2
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -77,5 +78,94 @@ func TestMatcherPanicSkipsTheFrame(t *testing.T) {
 	f, err := sub.Recv(ctx)
 	if err != nil || f.Payload[0] != 2 {
 		t.Fatalf("frame %v, %v", f.Payload[:1], err)
+	}
+}
+
+// TestMatcherMayUseTheMux (C2, C3, C4, C11): a Matcher runs on the
+// goroutine of its Recv with no lock of the Mux held: it may subscribe,
+// send, read the statistics, close another subscription and its own. The
+// Recv whose Matcher closed its subscription returns the frame it
+// selected. While a Matcher blocks, Mux.Close returns: it does not wait
+// for the Recv the Matcher runs in.
+func TestMatcherMayUseTheMux(t *testing.T) {
+	s := newSetup(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	other, err := s.mux.Subscribe(MatchEtherType(0x88B6), 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var self *Subscription
+	calls := make(chan error, 1)
+	self, err = s.mux.Subscribe(func(f *ethernet.Frame) bool {
+		if f.EtherType != 0x88B5 {
+			return false
+		}
+		_ = s.mux.Stats()
+		_ = self.Overflow()
+		sub, err := s.mux.Subscribe(MatchEtherType(0x88B7), 1)
+		if err == nil {
+			sub.Close()
+			err = s.mux.Send(ctx, (&ethernet.Frame{Dst: mac(1), Src: mac(2), EtherType: 0x88B8, Payload: make([]byte, 46)}).Encode())
+		}
+		other.Close()
+		self.Close()
+		calls <- err
+		return true
+	}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.send(t, 0x88B5, make([]byte, 46)...)
+	got := make(chan error, 1)
+	go func() {
+		f, err := self.Recv(ctx)
+		if err == nil && f.EtherType != 0x88B5 {
+			err = errors.New("another frame")
+		}
+		got <- err
+	}()
+	select {
+	case err := <-calls:
+		if err != nil {
+			t.Fatalf("a call from the Matcher: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Matcher's calls did not return")
+	}
+	select {
+	case err := <-got:
+		if err != nil {
+			t.Fatalf("Recv whose Matcher closed its subscription: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Recv did not return")
+	}
+
+	// A Matcher that blocks does not hold Mux.Close.
+	gate, entered := make(chan struct{}), make(chan struct{})
+	defer close(gate)
+	var once sync.Once
+	blocking, err := s.mux.Subscribe(func(f *ethernet.Frame) bool {
+		once.Do(func() { close(entered) })
+		<-gate
+		return true
+	}, 8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _, _ = blocking.Recv(context.Background()) }()
+	s.send(t, 0x88B5, make([]byte, 46)...)
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the Matcher was not called")
+	}
+	done := make(chan struct{})
+	go func() { _ = s.mux.Close(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Mux.Close waits for a Matcher")
 	}
 }

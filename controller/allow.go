@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-profinet"
@@ -130,7 +131,9 @@ type Allowlist struct {
 	// ReadRecord, WriteRecord or Reparameterize) is reported on a
 	// goroutine that the call waits for until Refused returns or the
 	// call's context ends; then the call returns its refusal, and Refused
-	// goes on on its own (it may call the Device again). A request of a
+	// goes on on its own (it may call the Device again). At most 16 such
+	// calls of one allow-list run at once, those abandoned included: a
+	// refusal beyond them is logged and not reported. A request of a
 	// controller's own goroutines (the lifecycle of a device, its alarm
 	// handling) is reported on a goroutine of the controller's that only
 	// Refused uses, in the order of the refusals, through a queue of 256
@@ -215,7 +218,11 @@ type allow struct {
 	ops         [OpDCPSet + 1]bool
 	read, write []IndexRange
 	refused     func(Refusal)
-	log         profinet.Logger
+	// running counts the Refused calls on the application's goroutines
+	// that have not returned, abandoned ones included
+	// (maxRefusedRunning).
+	running atomic.Int32
+	log     profinet.Logger
 	// obs, when set, delivers to refused the refusals of the
 	// controller's own goroutines (ownContext), on the goroutine of the
 	// controller's security-event queue; the
@@ -335,12 +342,23 @@ func (l *allow) report(ctx context.Context, r Refusal) {
 		l.obs.Post(func() { f(r) })
 		return
 	}
-	// On the caller's goroutine, for as long as the caller's context
-	// lets it wait.
-	if gerr := guard.CallUntil(ctx.Done(), func() { f(r) }); gerr != nil {
+	// On a goroutine of its own, for as long as the caller's context
+	// lets the call wait; at most maxRefusedRunning at once, so that
+	// calls abandoned one after the other do not pile up.
+	if l.running.Add(1) > maxRefusedRunning {
+		l.running.Add(-1)
+		logx.Log(ctx, l.log, logx.Warn, "controller: Allowlist.Refused not called: earlier calls still run", "running", maxRefusedRunning)
+		return
+	}
+	if gerr := guard.CallUntil(ctx.Done(), func() { defer l.running.Add(-1); f(r) }); gerr != nil {
 		logx.Log(ctx, l.log, logx.Warn, "controller: Allowlist.Refused failed", "error", gerr)
 	}
 }
+
+// maxRefusedRunning bounds the Refused calls of an allow-list running at
+// once on behalf of the application's calls, those abandoned when their
+// call's context ended included. The value is the library's choice.
+const maxRefusedRunning = 16
 
 // dcpAllowlist returns the SetAllowlist of the controller's DCP requester
 // for a: nil (every block) when OpDCPSet is allowed without DCPBlocks.
@@ -383,7 +401,9 @@ type RecordClientOptions struct {
 	// restricts nothing. The client keeps a copy.
 	Allowed *Allowlist
 	// Logger receives the client's diagnostics: its refusals. nil logs
-	// nothing.
+	// nothing. The client has no goroutine of its own and no Close: the
+	// Logger is called on the goroutine of the refused call, before that
+	// call returns, so one that blocks holds that call only.
 	Logger profinet.Logger
 }
 

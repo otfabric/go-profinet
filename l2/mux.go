@@ -19,8 +19,13 @@ import (
 // demultiplexer queues every frame for a subscription with a Matcher, so
 // one that blocks or panics affects that subscription only: a Matcher
 // that panics is counted (Subscription.MatcherFailed) and the frame
-// skipped. [Mux.SubscribeSelector] selects frames on the demultiplexer's
-// goroutine instead, before they are queued.
+// skipped. Calls of one subscription overlap only when Recv is called
+// from several goroutines. It runs with no lock of the Mux held and may
+// call the Mux and its subscriptions, Close included; the Recv it runs in
+// then returns the frame it selected. Neither Mux.Close nor
+// Subscription.Close waits for it.
+// [Mux.SubscribeSelector] selects frames on the demultiplexer's goroutine
+// instead, before they are queued.
 type Matcher func(f *ethernet.Frame) bool
 
 // Selector selects the frames of a [Subscription] by fields the

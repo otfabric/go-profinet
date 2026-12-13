@@ -115,19 +115,27 @@ type DeviceConfig struct {
 	// OnAlarm receives the alarms of the device after the controller
 	// acknowledged them. OnAlarm and OnState run on the device's
 	// notification goroutine, one call at a time and in the order of the
-	// alarms and state changes, through a bounded queue that no goroutine
-	// of the controller waits for: a call that blocks delays only the
-	// notifications after it. A notification that does not fit is
+	// alarms and state changes, through a bounded queue (256) that no
+	// goroutine of the controller waits for: a call that blocks delays
+	// only the notifications after it, while the device's lifecycle goes
+	// on, reconnects included. The notification goroutine lasts as long
+	// as the Device, so a blocked call is never joined by another one. A
+	// notification that does not fit is
 	// dropped and counted in Stats().Notifications, so a gap is visible
 	// there; one whose call panics or ends its goroutine
 	// (runtime.Goexit) is counted as failed and logged. They may call
 	// any method of the Device and the Controller, Close included: Close
-	// stops waiting for them after Config.CloseTimeout (the call in
-	// progress is then abandoned) and returns.
+	// called from one does not wait for it; called elsewhere, it stops
+	// waiting for them after Config.CloseTimeout (the call in progress is
+	// then abandoned and counted in Stats().Notifications, the
+	// notifications behind it dropped) and returns.
 	OnAlarm func(AlarmEvent)
 	// OnState receives the state changes, on the notification goroutine
 	// as OnAlarm does, before WaitState returns for them. A change whose
-	// notification was dropped does not hold WaitState.
+	// notification was dropped does not hold WaitState. WaitState called
+	// from OnState for the state being reported, or a later one, returns
+	// only when its context ends: that state is notified once OnState
+	// returns.
 	OnState func(from, to State, err error)
 }
 

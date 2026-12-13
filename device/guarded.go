@@ -41,6 +41,47 @@ type guardedHandler struct {
 	log profinet.Logger
 	x   *guard.Exec
 	fx  *dcpEffects
+	// ar bounds PrmEnd and AlarmAck; nil does not.
+	ar *arCallbacks
+}
+
+// arCallbacks bound the Handler methods that the goroutines of an AR call
+// and stop waiting for when the AR's abort is admitted: PrmEnd and
+// AlarmAck. Each call takes a slot of its budget before it starts and
+// keeps it until it returns, abandoned or not, so that ARs that come and
+// go while such calls ignore their abort leave at most the budget's
+// goroutines behind: MaxARs PrmEnd calls and 2 × MaxARs AlarmAck calls
+// (one per AR and alarm priority), as many as the ARs the device serves
+// at once need. The budgets belong to the device, not to an AR: a call
+// abandoned by one AR still counts when the next one runs. When no slot
+// is free, PrmEnd is not called and the AR is aborted as when it fails;
+// AlarmAck is not called and the acknowledgement is not reported (it is
+// logged).
+type arCallbacks struct {
+	prmEnd, alarmAck *guard.Budget[struct{}]
+}
+
+func newARCallbacks(maxARs int) *arCallbacks {
+	return &arCallbacks{
+		prmEnd:   guard.NewBudget[struct{}](maxARs, maxARs),
+		alarmAck: guard.NewBudget[struct{}](2*maxARs, 2*maxARs),
+	}
+}
+
+// errARCallbackBusy reports a PrmEnd or AlarmAck not called because every
+// slot of its budget is held by a call that still runs, abandoned with
+// its AR.
+var errARCallbackBusy = errors.New("not called: every slot is held by a call that still runs (abandoned with its AR)")
+
+// reserve takes a slot of b for one call; nil b needs none. It returns
+// ctx carrying the slot for guard.CallFor, and the release of the
+// caller's hold.
+func reserve(ctx context.Context, b *guard.Budget[struct{}]) (context.Context, func(), error) {
+	r := b.Reserve(struct{}{})
+	if r == nil {
+		return ctx, nil, errARCallbackBusy
+	}
+	return guard.WithReservation(ctx, r), r.Release, nil
 }
 
 // dcpBound is how long the device waits for an application callback of
@@ -214,7 +255,16 @@ func (g guardedHandler) PrmEnd(ctx context.Context, ar ARInfo) error {
 
 // prmEnd is PrmEnd that stops waiting when cancel closes.
 func (g guardedHandler) prmEnd(ctx context.Context, cancel <-chan struct{}, ar ARInfo) error {
-	err, gerr := guard.Do(g.x, cancel, func() error { return g.h.PrmEnd(ctx, ar) })
+	rctx := ctx
+	if g.ar != nil {
+		var release func()
+		var err error
+		if rctx, release, err = reserve(ctx, g.ar.prmEnd); err != nil {
+			return err
+		}
+		defer release()
+	}
+	err, gerr := guard.DoFor(rctx, g.x, cancel, func() error { return g.h.PrmEnd(ctx, ar) })
 	if gerr != nil {
 		g.failed("PrmEnd", gerr)
 		return gerr
@@ -245,7 +295,17 @@ func (g guardedHandler) AlarmAck(ar ARInfo, ack pnio.AlarmAck) {
 
 // alarmAck is AlarmAck that stops waiting when cancel closes.
 func (g guardedHandler) alarmAck(cancel <-chan struct{}, ar ARInfo, ack pnio.AlarmAck) {
-	if err := g.x.Call(cancel, func() { g.h.AlarmAck(ar, ack) }); err != nil {
+	rctx := context.Background()
+	if g.ar != nil {
+		var release func()
+		var err error
+		if rctx, release, err = reserve(rctx, g.ar.alarmAck); err != nil {
+			g.log.Warnf("device: Handler.AlarmAck of AR %s %v", ar.UUID, err)
+			return
+		}
+		defer release()
+	}
+	if err := g.x.CallFor(rctx, cancel, func() { g.h.AlarmAck(ar, ack) }); err != nil {
 		g.failed("AlarmAck", err)
 	}
 }

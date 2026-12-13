@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,5 +73,40 @@ func TestSetAllowlistRefusedBounded(t *testing.T) {
 	e2 := newAllowEnv(t, ClientOptions{Allowed: &SetAllowlist{Refused: func(SetRefusal) { t.Error("Refused called for an ended context") }}})
 	if err := e2.client.SetName(done, e2.mac, "z", false); !errors.Is(err, profinet.ErrNotAllowed) {
 		t.Fatalf("err %v", err)
+	}
+}
+
+// TestSetAllowlistRefusedAbandonedBounded (C6): Sets refused one after
+// the other while Refused blocks, each abandoned when its context ends,
+// leave at most maxRefusedRunning calls running; the refusals beyond are
+// returned without calling Refused, and once the calls return Refused is
+// called again.
+func TestSetAllowlistRefusedAbandonedBounded(t *testing.T) {
+	gate := make(chan struct{})
+	var once sync.Once
+	open := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(open)
+	var calls atomic.Int32
+	e := newAllowEnv(t, ClientOptions{Allowed: &SetAllowlist{Blocks: []BlockID{CtrlSignal}, Refused: func(SetRefusal) {
+		calls.Add(1)
+		<-gate
+	}}})
+	for range 3 * maxRefusedRunning {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
+		err := e.client.SetName(ctx, e.mac, "x", false)
+		cancel()
+		if !errors.Is(err, profinet.ErrNotAllowed) {
+			t.Fatalf("err %v", err)
+		}
+	}
+	if n, s := calls.Load(), e.client.Callbacks(); n != maxRefusedRunning || s.Running != maxRefusedRunning {
+		t.Fatalf("%d Refused calls, callbacks %+v; want %d running at most", n, s, maxRefusedRunning)
+	}
+	open()
+	waitUntil(t, "the abandoned callbacks to return", func() bool { return e.client.Callbacks().Running == 0 })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := e.client.SetName(ctx, e.mac, "x", false); !errors.Is(err, profinet.ErrNotAllowed) || calls.Load() != maxRefusedRunning+1 {
+		t.Fatalf("after the calls returned: %v, %d calls", err, calls.Load())
 	}
 }

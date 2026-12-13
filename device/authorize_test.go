@@ -529,7 +529,7 @@ func (h failHandler) ResetToFactory(uint16) dcp.BlockError {
 func TestGuardedHandler(t *testing.T) {
 	for _, kind := range []string{"panic", "goexit"} {
 		x := guard.NewExec()
-		g := guardedHandler{failHandler{failing(kind)}, profinet.NopLogger(), x, &dcpEffects{x: x, bound: time.Second}}
+		g := guardedHandler{failHandler{failing(kind)}, profinet.NopLogger(), x, &dcpEffects{x: x, bound: time.Second}, newARCallbacks(1)}
 		ctx := context.Background()
 		if _, err := g.ReadRecord(ctx, RecordRequest{}); asStatus(err, false).Code1 != pnio.RWReadError {
 			t.Errorf("%s ReadRecord: %v", kind, err)

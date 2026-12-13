@@ -258,3 +258,80 @@ func TestSetContextStation(t *testing.T) {
 		t.Fatal("applied although ForSet failed")
 	}
 }
+
+// guardBlockingStation is a fakeStation whose ForSet or RejectSets (as
+// which says) blocks, ignoring every cancellation, until release is
+// closed.
+type guardBlockingStation struct {
+	*fakeStation
+	which            string
+	entered, release chan struct{}
+	once             sync.Once
+}
+
+func (s *guardBlockingStation) block(m string) {
+	if m != s.which {
+		return
+	}
+	first := false
+	s.once.Do(func() { first = true; close(s.entered) })
+	if first {
+		<-s.release
+	}
+}
+
+func (s *guardBlockingStation) ForSet(context.Context) Station {
+	s.block("ForSet")
+	return s
+}
+
+func (s *guardBlockingStation) RejectSets() bool {
+	s.block("RejectSets")
+	return false
+}
+
+// TestBlockedForSetAndRejectSets (C1, C5, C6, C7): a ForSet or RejectSets
+// that blocks past the Set's deadline is abandoned like a Set method: the
+// Set is answered BlockErrorSetNotPossible at the deadline and nothing of
+// it is carried out, also once the call returns; another requester's Get
+// is answered meanwhile; the slot stays taken, so further Sets are
+// refused with BlockErrorResource and start no other call; once it
+// returned, the next Set is carried out.
+func TestBlockedForSetAndRejectSets(t *testing.T) {
+	for _, which := range []string{"ForSet", "RejectSets"} {
+		t.Run(which, func(t *testing.T) {
+			e := newTxEnv(t, ResponderOptions{NoResponseDelay: true, Policy: Policy{SetTimeout: 100 * time.Millisecond}})
+			st := &guardBlockingStation{fakeStation: e.st, which: which, entered: make(chan struct{}), release: make(chan struct{})}
+			e.r.station = st
+			var once sync.Once
+			open := func() { once.Do(func() { close(st.release) }) }
+			t.Cleanup(open)
+			start := time.Now()
+			if got := blockErrors(t, e.call(t, e.a, ServiceSet, 1, nameBlock("plant-a"))); !slices.Equal(got, []BlockError{BlockErrorSetNotPossible}) {
+				t.Fatalf("answer %v", got)
+			}
+			if took := time.Since(start); took > time.Second {
+				t.Fatalf("answered after %v", took)
+			}
+			if got := e.call(t, e.b, ServiceGet, 2, Block{ID: DeviceName}); len(got.Blocks) != 1 {
+				t.Fatalf("Get %+v", got)
+			}
+			for i := range 3 {
+				if got := blockErrors(t, e.call(t, e.b, ServiceSet, uint32(3+i), nameBlock("plant-b"))); !slices.Equal(got, []BlockError{BlockErrorResource}) {
+					t.Fatalf("Set while the abandoned %s runs %v", which, got)
+				}
+			}
+			if s := e.r.Stats().Callbacks; s.Running != 1 || s.Abandoned != 1 {
+				t.Fatalf("callbacks %+v", s)
+			}
+			open()
+			waitUntil(t, "the abandoned call to return", func() bool { return e.r.Stats().Callbacks.Running == 0 })
+			if n := e.st.Identity().NameOfStation; n == "plant-a" || n == "plant-b" {
+				t.Fatalf("name %q applied", n)
+			}
+			if got := blockErrors(t, e.call(t, e.b, ServiceSet, 9, nameBlock("plant-c"))); !slices.Equal(got, []BlockError{BlockErrorNone}) {
+				t.Fatalf("Set after the abandoned %s returned %v", which, got)
+			}
+		})
+	}
+}

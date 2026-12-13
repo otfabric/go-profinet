@@ -83,6 +83,14 @@ type Config struct {
 	// sockets use. nil only records the new suite (and reports it in
 	// DCP); an application on a real interface configures the operating
 	// system itself (Handler.IPChanged is called either way).
+	// It runs for the DCP responder as the Handler's DCP methods do: one
+	// call at a time, on a goroutine of its own, waited for within the
+	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
+	// in time is abandoned (Stats().Callbacks) and the Set answered "SET
+	// not possible"; Sets that arrive while it still runs are answered
+	// "resource error". It may call the Device's methods, Close included,
+	// which does not wait for it; Close abandons it at its bound. One that
+	// panics or ends its goroutine refuses the Set.
 	ApplyIP func(s dcp.IPSuite, permanent bool) error
 	// RPCPort is the port of the RPC server. Zero means 34964.
 	RPCPort int
@@ -158,6 +166,14 @@ type Config struct {
 	// SetDHCP receives a DCP Set of a DHCP option; when it returns
 	// dcp.BlockErrorNone the device reports the new value. nil refuses
 	// every such Set with "option not supported".
+	// It runs for the DCP responder as the Handler's DCP methods do: one
+	// call at a time, on a goroutine of its own, waited for within the
+	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
+	// in time is abandoned (Stats().Callbacks) and the Set answered "SET
+	// not possible"; Sets that arrive while it still runs are answered
+	// "resource error". It may call the Device's methods, Close included,
+	// which does not wait for it; Close abandons it at its bound. One that
+	// panics or ends its goroutine refuses the Set.
 	SetDHCP func(p dcp.DHCPParameter, permanent bool) dcp.BlockError
 	// DCPPolicy restricts the DCP responder: a read-only mode (Set
 	// refused, Identify and Get answered), rate limits per source for
@@ -511,7 +527,7 @@ func New(cfg Config) (*Device, error) {
 	fx := &dcpEffects{x: x, bound: dcpBound(cfg.DCPPolicy)}
 	var h Handler = NopHandler{}
 	if cfg.Handler != nil {
-		h = guardedHandler{cfg.Handler, log, x, fx}
+		h = guardedHandler{cfg.Handler, log, x, fx, newARCallbacks(cfg.Model.Capabilities.MaxARs)}
 	}
 	// The observations reach the application on a goroutine of their own,
 	// through a bounded queue: no device goroutine waits for them. The

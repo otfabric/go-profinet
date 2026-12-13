@@ -63,8 +63,11 @@ type DirOptions struct {
 	// returned the previous version instead; cause says why. It runs on
 	// the goroutine that called Load, before Load returns and with no
 	// lock of the Dir held, so it may call Load, Save and Delete (a
-	// Load of the same key from it reports the recovery again). It must
-	// not block. A run-time failure in it is not recovered: it reaches
+	// Load of the same key from it reports the recovery again). Calls of
+	// concurrent Loads overlap. It should not block: one that does holds
+	// only the Load it runs in, which returns when it does, while the Dir
+	// serves every other call. A Dir has no Close and nothing is
+	// abandoned. A run-time failure in it is not recovered: it reaches
 	// the caller of Load.
 	OnRecover func(key string, cause error)
 }

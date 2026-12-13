@@ -62,7 +62,14 @@ type RecordRequest struct {
 // further call of the AR (or, after Close, of the device) starts. An
 // abandoned ReadRecord or WriteRecord keeps its request's place among the
 // 6 until it returns, and so does the Store.Save of an I&M write, which
-// the request's context bounds as well.
+// the request's context bounds as well. An abandoned PrmEnd keeps one of
+// MaxARs places, an abandoned AlarmAck one of 2 × MaxARs (the
+// capabilities of the model), until it returns, however many ARs come
+// and go meanwhile: an AR that finds no PrmEnd place is aborted as if
+// PrmEnd had failed, and an acknowledgement that finds no AlarmAck place
+// is logged instead of reported. The DCP methods run one at a time: a
+// Set that arrives while an abandoned one still runs is answered
+// "resource error".
 //
 // Each method of a configured Handler runs on a goroutine of its own while
 // the device goroutine waits for it, so that a method that panics or ends

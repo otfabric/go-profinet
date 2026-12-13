@@ -17,7 +17,15 @@ import (
 // on a goroutine of their own, through a bounded queue: an entry that
 // does not fit is dropped and the count is logged before the next entry
 // (OBSERVABILITY.md). Components used on their own (rpc, dcp, lldp, mrp,
-// snmp, the bridge) do the same with a queue of their own. A Logger with
+// snmp, the bridge) do the same with a queue of their own. The queue
+// holds 256 entries; the calls of one component never overlap. A Logger
+// that blocks holds only that goroutine: the component goes on, and the
+// entries that do not fit are dropped and counted. Close waits for the
+// queue within the component's own bound and then abandons the call in
+// progress, which ends on its goroutine when the Logger returns; the
+// entries still queued are dropped. The one exception is the Logger of a controller.RecordClient made with
+// NewRecordClientWith: the client has no goroutine, and logs a refusal on
+// the goroutine of the call it refuses, before that call returns. A Logger with
 // a method Enabled(context.Context, slog.Level) bool, or DebugEnabled()
 // bool for Debug only, has the entries of the levels it does not take
 // skipped before they are built (NewSlogLogger's has both).
