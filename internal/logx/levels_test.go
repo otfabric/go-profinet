@@ -3,8 +3,10 @@
 package logx
 
 import (
+	"bytes"
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -172,5 +174,51 @@ func TestEnabledOther(t *testing.T) {
 	}
 	if slogLevel(Warn) != slog.LevelWarn || slogLevel(Error) != slog.LevelError {
 		t.Fatal("slogLevel")
+	}
+}
+
+// syncBuffer is a bytes.Buffer safe for the lane's goroutine and the test.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *syncBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *syncBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+// TestSlogLoggerLevelsFiltered: NewSlogLogger's Logger tells the lane
+// which levels its handler takes, so the entries of the others are
+// skipped before they are built, Info included.
+func TestSlogLoggerLevelsFiltered(t *testing.T) {
+	var buf syncBuffer
+	h := slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})
+	l, log := Owned(profinet.NewSlogLogger(h))
+	defer CloseOwned(l, time.Second)
+	if Enabled(log, Info) || Enabled(log, Debug) {
+		t.Fatal("Info or Debug enabled below the handler's level")
+	}
+	if !Enabled(log, Warn) || !Enabled(log, Error) {
+		t.Fatal("Warn or Error not enabled")
+	}
+	log.Infof("dropped %d", 1)
+	log.Warnf("kept %d", 2)
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(buf.String(), "kept 2") {
+		if time.Now().After(deadline) {
+			t.Fatalf("Warn entry not delivered: %q", buf.String())
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if strings.Contains(buf.String(), "dropped") {
+		t.Fatalf("Info entry delivered: %q", buf.String())
 	}
 }

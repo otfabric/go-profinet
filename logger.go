@@ -16,8 +16,11 @@ import (
 // Logging is silent by default. A controller and a device call the Logger
 // on a goroutine of their own, through a bounded queue: an entry that
 // does not fit is dropped and the count is logged before the next entry
-// (OBSERVABILITY.md). Components used on their own call it on the
-// protocol path, so there its methods must not block.
+// (OBSERVABILITY.md). Components used on their own (rpc, dcp, lldp, mrp,
+// snmp, the bridge) do the same with a queue of their own. A Logger with
+// a method Enabled(context.Context, slog.Level) bool, or DebugEnabled()
+// bool for Debug only, has the entries of the levels it does not take
+// skipped before they are built (NewSlogLogger's has both).
 type Logger interface {
 	Debugf(format string, args ...any)
 	Infof(format string, args ...any)
@@ -164,8 +167,13 @@ func (s *slogLogger) ErrorContext(ctx context.Context, msg string, kv ...any) {
 	s.l.ErrorContext(ctx, msg, kv...)
 }
 
-// DebugEnabled reports whether the handler takes debug entries. A device
-// and a controller keep its answer and skip debug entries, without
-// building them, while it is false; they ask again after each entry they
-// deliver.
+// DebugEnabled reports whether the handler takes debug entries. Enabled
+// answers for every level and is used when present.
 func (s *slogLogger) DebugEnabled() bool { return s.h.Enabled(context.Background(), slog.LevelDebug) }
+
+// Enabled reports whether the handler takes entries of level l. A
+// component that logs through a Logger with this method skips, without
+// building them, the entries of every level the handler does not take;
+// it asks again at most once a second, on the goroutine that delivers
+// its entries, never on a protocol goroutine.
+func (s *slogLogger) Enabled(ctx context.Context, l slog.Level) bool { return s.h.Enabled(ctx, l) }
