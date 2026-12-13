@@ -242,7 +242,7 @@ func (c *Controller) Close() error
 
 Close releases every AR and stops the controller. It is safe to call more than once and from multiple goroutines; a call made while another is in progress returns at once, before that one has finished.
 
-Close returns within Config.CloseTimeout plus one second (closeLibraryTimeout), every wait derived from that one end time. It closes the devices at once, each as Device.Close does, within the same end time: it waits for application code at most CloseTimeout. Then it stops the controller's own components, whose work is the library's and bounded by its own timeouts, and the Metrics and the Logger take the observations and log entries still queued until the end time. It may be called from OnState or OnAlarm.
+Close returns within Config.CloseTimeout plus one second, every wait derived from that one end time. It closes the devices at once, each as Device.Close does, within the same end time: it waits for application code at most CloseTimeout. Then it stops the controller's own components, whose work is the library's and bounded by its own timeouts, and the Metrics and the Logger take the observations and log entries still queued until the end time. It may be called from OnState or OnAlarm.
 
 #### func (Controller) DCP
 
@@ -339,7 +339,7 @@ func (d *Device) Close() error
 
 Close releases the AR (when established) and stops the lifecycle. The device is removed from the controller. It is safe to call more than once and from multiple goroutines.
 
-Close returns within Config.CloseTimeout plus one second (closeLibraryTimeout), every wait derived from that one end time. The lifecycle stops at once: what it still does is the library's, the Release of the AR (bounded by RPCTimeout and by the end time) and the teardown of the AR's cyclic and alarm machinery. The OnState and OnAlarm calls still queued may run until CloseTimeout from the call; then the device stops waiting for them: the call in progress is abandoned and the rest dropped (Stats().Notifications counts them), and the device makes no further call to them. So Close may be called from OnState or OnAlarm, or from a goroutine they started; called from OnState or OnAlarm it does not wait for that call, and the notifications queued behind it are dropped and counted.
+Close returns within Config.CloseTimeout plus one second, every wait derived from that one end time. The lifecycle stops at once: what it still does is the library's, the Release of the AR (bounded by RPCTimeout and by the end time) and the teardown of the AR's cyclic and alarm machinery. The OnState and OnAlarm calls still queued may run until CloseTimeout from the call; then the device stops waiting for them: the call in progress is abandoned and the rest dropped (Stats().Notifications counts them), and the device makes no further call to them. So Close may be called from OnState or OnAlarm, or from a goroutine they started; called from OnState or OnAlarm it does not wait for that call, and the notifications queued behind it are dropped and counted.
 
 #### func (Device) ConsumerStatus
 

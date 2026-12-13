@@ -510,7 +510,7 @@ func (d *Device) Close() error
 
 Close aborts every AR and stops the device. It is safe to call more than once and from multiple goroutines; a call made while another is in progress returns at once, before that one has finished.
 
-Close returns within Config.CloseTimeout plus one second (closeLibraryTimeout), every wait derived from that one end time:
+Close returns within Config.CloseTimeout plus one second, every wait derived from that one end time:
 
   - For at most CloseTimeout it waits for the ARs to be released and their ends reported, and for the application code still running: the Handler methods, decisions and Store calls, and the observations queued (the StateChanged reports of the ARs it ends included). Then it stops waiting: the callbacks still running are abandoned (Stats().Callbacks counts them until they return), and no callback starts any more.
   - In the second after, it stops the device's own components and goroutines, whose work is the library's and bounded by its own timeouts (an AR's teardown, an RPC worker that returns once the callback it ran is abandoned, a timer), and the observations and log entries still queued reach the application and the Logger.
