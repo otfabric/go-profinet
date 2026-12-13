@@ -1369,7 +1369,9 @@ type SetAllowlist struct {
 	// that the call waits for until Refused returns, the call's context
 	// ends or the Client closes; then the call returns its refusal, and
 	// Refused goes on on its own, counted in Client.Callbacks as
-	// abandoned until it returns (it may call the Client again). A call
+	// abandoned until it returns (it may call the Client again). At most
+	// 16 calls run at once, those abandoned included: a refusal beyond
+	// them is logged and not reported. A call
 	// whose context has ended already, or a Client closed, reports
 	// nothing and logs it. One that panics or ends its goroutine
 	// (runtime.Goexit) is logged, and the refusal stands.

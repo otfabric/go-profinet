@@ -208,6 +208,14 @@ type Config struct {
 	// sockets use. nil only records the new suite (and reports it in
 	// DCP); an application on a real interface configures the operating
 	// system itself (Handler.IPChanged is called either way).
+	// It runs for the DCP responder as the Handler's DCP methods do: one
+	// call at a time, on a goroutine of its own, waited for within the
+	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
+	// in time is abandoned (Stats().Callbacks) and the Set answered "SET
+	// not possible"; Sets that arrive while it still runs are answered
+	// "resource error". It may call the Device's methods, Close included,
+	// which does not wait for it; Close abandons it at its bound. One that
+	// panics or ends its goroutine refuses the Set.
 	ApplyIP func(s dcp.IPSuite, permanent bool) error
 	// RPCPort is the port of the RPC server. Zero means 34964.
 	RPCPort int
@@ -283,6 +291,14 @@ type Config struct {
 	// SetDHCP receives a DCP Set of a DHCP option; when it returns
 	// dcp.BlockErrorNone the device reports the new value. nil refuses
 	// every such Set with "option not supported".
+	// It runs for the DCP responder as the Handler's DCP methods do: one
+	// call at a time, on a goroutine of its own, waited for within the
+	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
+	// in time is abandoned (Stats().Callbacks) and the Set answered "SET
+	// not possible"; Sets that arrive while it still runs are answered
+	// "resource error". It may call the Device's methods, Close included,
+	// which does not wait for it; Close abandons it at its bound. One that
+	// panics or ends its goroutine refuses the Set.
 	SetDHCP func(p dcp.DHCPParameter, permanent bool) dcp.BlockError
 	// DCPPolicy restricts the DCP responder: a read-only mode (Set
 	// refused, Identify and Get answered), rate limits per source for
@@ -767,7 +783,7 @@ Handler receives what the device leaves to the application. Every method is call
 
 The goroutines: ReadRecord and WriteRecord run on the workers of the RPC server, several at a time for different controllers (at most 6 of its 8 workers serve requests that run application code, one of them per source address; further ones are refused at once with "resource busy" or CMRPC "out of memory", see Stats.Busy); PrmEnd on a goroutine of its own; StateChanged on the device's observation goroutine, which no device goroutine waits for; AlarmAck on the alarm goroutine of the AR; Signal, ResetToFactory, NameChanged and IPChanged on the goroutine of the DCP responder. A method may call the methods of the Device that read or set its data (SetInput, Output, ARs, ...), AbortAR, which only requests the abort, and Close, which does not wait for the method it is called from (see Device.Close).
 
-The device goroutine waits for a method until it returns, with three exceptions: when the AR's abort is admitted, the alarm goroutine stops waiting for AlarmAck and the PrmEnd goroutine for PrmEnd (as it does when PrmEnd's context ends); the RPC worker stops waiting for ReadRecord and WriteRecord when their context ends (the request's deadline, 30 s, or the controller's cancel) and answers "read error" or "write error"; and Close stops waiting for every method at its bound. Such a method is abandoned: it goes on running, counted in Stats().Callbacks until it returns, and what it returns is discarded (a WriteRecord abandoned that way may still store the data). No further call of the AR (or, after Close, of the device) starts. An abandoned ReadRecord or WriteRecord keeps its request's place among the 6 until it returns, and so does the Store.Save of an I&M write, which the request's context bounds as well.
+The device goroutine waits for a method until it returns, with three exceptions: when the AR's abort is admitted, the alarm goroutine stops waiting for AlarmAck and the PrmEnd goroutine for PrmEnd (as it does when PrmEnd's context ends); the RPC worker stops waiting for ReadRecord and WriteRecord when their context ends (the request's deadline, 30 s, or the controller's cancel) and answers "read error" or "write error"; and Close stops waiting for every method at its bound. Such a method is abandoned: it goes on running, counted in Stats().Callbacks until it returns, and what it returns is discarded (a WriteRecord abandoned that way may still store the data). No further call of the AR (or, after Close, of the device) starts. An abandoned ReadRecord or WriteRecord keeps its request's place among the 6 until it returns, and so does the Store.Save of an I&M write, which the request's context bounds as well. An abandoned PrmEnd keeps one of MaxARs places, an abandoned AlarmAck one of 2 × MaxARs (the capabilities of the model), until it returns, however many ARs come and go meanwhile: an AR that finds no PrmEnd place is aborted as if PrmEnd had failed, and an acknowledgement that finds no AlarmAck place is logged instead of reported. The DCP methods run one at a time: a Set that arrives while an abandoned one still runs is answered "resource error".
 
 Each method of a configured Handler runs on a goroutine of its own while the device goroutine waits for it, so that a method that panics or ends its goroutine (runtime.Goexit) does not take the device goroutine with it. Such a method is logged and counts as a refusal where the method decides: ReadRecord and WriteRecord answer "read error" or "write error", PrmEnd aborts the AR as an error does, ResetToFactory answers BlockErrorSetNotPossible. Where it reports, the device goes on as if it had returned.
 

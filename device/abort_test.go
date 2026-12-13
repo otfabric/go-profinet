@@ -441,12 +441,12 @@ func (s *blockStore) Save(context.Context, string, []byte) error {
 }
 
 // TestCloseAbandonsABlockedCallback (C11): Close returns within its
-// bound while a Handler method, a decision or a store blocks on a device
-// goroutine. The callback is then the only goroutine left, counted as
+// bound while a Handler method, a decision, a store or Metrics blocks on
+// a device goroutine. The callback is then the only goroutine left, counted as
 // abandoned; once it returns nothing is left and the count is back to
 // zero. Its late result changes nothing.
 func TestCloseAbandonsABlockedCallback(t *testing.T) {
-	for _, site := range []string{"ReadRecord", "WriteRecord", "PrmEnd", "AlarmAck", "StateChanged", "Authorize", "Save"} {
+	for _, site := range []string{"ReadRecord", "WriteRecord", "PrmEnd", "AlarmAck", "StateChanged", "Authorize", "Save", "Metrics"} {
 		t.Run(site, func(t *testing.T) {
 			before := leakcheck.Snapshot()
 			var d *Device
@@ -467,6 +467,9 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 					c.CloseTimeout = 50 * time.Millisecond
 					if site == "Save" {
 						c.Store = st
+					}
+					if site == "Metrics" {
+						c.Metrics = crossMetrics{at: h.hold}
 					}
 					if site == "Authorize" {
 						c.Authorize = func(_ context.Context, r Request) error {
@@ -495,7 +498,7 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 					go func() { _ = p.prmEnd(req) }()
 				case "WriteRecord":
 					go func() { _ = p.rc.Write(ctx, req.AR.ARUUID, userRecord, []byte{1}) }()
-				case "ReadRecord", "Authorize":
+				case "ReadRecord", "Authorize", "Metrics":
 					go func() { _, _ = p.rc.Read(ctx, req.AR.ARUUID, userRecord, 0) }()
 				case "AlarmAck":
 					p.acknowledging(req, resp)
@@ -508,7 +511,7 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				within(t, h.entered, "the callback")
 				within(t, closeDevice(d), "Close")
 				s := d.Stats().Callbacks
-				if site == "StateChanged" {
+				if site == "StateChanged" || site == "Metrics" {
 					// Reported on the observation goroutine.
 					if s.Observations.Abandoned != 1 || s.AbandonedTotal != 0 {
 						t.Fatalf("callbacks after Close %+v, want the observation abandoned", s)
@@ -531,7 +534,7 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				t.Fatalf("after the callback returned: %s", leakcheck.Report(left))
 			}
 			want := uint64(1)
-			if site == "StateChanged" {
+			if site == "StateChanged" || site == "Metrics" {
 				want = 0
 			}
 			if s := d.Stats().Callbacks; s.Running != 0 || s.Abandoned != 0 || s.AbandonedTotal != want {

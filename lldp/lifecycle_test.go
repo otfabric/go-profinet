@@ -61,3 +61,40 @@ func TestOnChangeMayUseTheAgent(t *testing.T) {
 	peer.sendLLDP(t, Frame{ChassisSubtype: 7, ChassisID: []byte("peer"), PortSubtype: 7, PortID: []byte("port-001"), TTL: 20})
 	waitFor(t, "the callback to see the neighbor", func() bool { return seen.Load() == 1 })
 }
+
+// TestCloseFromOnChange (C4): Close called from OnChange does not wait
+// for the call it is made from: it returns well within its second, the
+// call is not counted as abandoned, and no OnChange follows.
+func TestCloseFromOnChange(t *testing.T) {
+	n := vnet.New(1)
+	defer func() { _ = n.Close() }()
+	peer := newNode(t, n, 2)
+	var a *Agent
+	ready := make(chan struct{})
+	took := make(chan time.Duration, 1)
+	var calls atomic.Int32
+	a = newAgent(t, newNode(t, n, 1), AgentOptions{Interval: -1, OnChange: func() {
+		<-ready
+		if calls.Add(1) > 1 {
+			return
+		}
+		start := time.Now()
+		a.Close()
+		took <- time.Since(start)
+	}})
+	close(ready)
+	peer.sendLLDP(t, Frame{ChassisSubtype: 7, ChassisID: []byte("peer"), PortSubtype: 7, PortID: []byte("port-001"), TTL: 20})
+	select {
+	case d := <-took:
+		if d > 500*time.Millisecond {
+			t.Fatalf("Close from OnChange took %s", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close from OnChange did not return")
+	}
+	peer.sendLLDP(t, Frame{ChassisSubtype: 7, ChassisID: []byte("other"), PortSubtype: 7, PortID: []byte("port-002"), TTL: 20})
+	time.Sleep(50 * time.Millisecond)
+	if s := a.Notifications(); s.Abandoned != 0 || calls.Load() != 1 {
+		t.Fatalf("notifications %+v after %d calls", s, calls.Load())
+	}
+}

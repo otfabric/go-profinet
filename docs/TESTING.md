@@ -54,9 +54,9 @@ Long-lived types: `l2.Mux` and `Subscription`, `dcp.Client`,
 | L6 Cancel a pending request | rpc `TestTimeoutAndCancel`; dcp `TestIdentifyContext`; alarm `TestSendTimeoutCancelClose`; netstack `TestWriteDeadline`, `TestResolveLeavesNoWaiter` (the waiter of a cancelled resolution is gone and the next one works) | "the slot is free and the next request succeeds" for `rpc.Client` and `dcp.Client` | types without requests |
 | L7 Response after the request timed out | rpc `TestClientFack` (packets of another sequence number are ignored); dcp `TestClientQueueFull` | a counter of late responses in `rpc.Client` and `dcp.Client` (they are dropped, not counted) | types without requests |
 | L8 Response after reconnect | | controller: no test that an ApplicationReady or alarm of the previous AR cannot complete the new one (the code compares ARUUID and session key) | `rpc` and `dcp`: datagrams, no connection |
-| L9 Callback calls a public method | controller `TestCallbacksMayUseTheDevice` (OnState, OnAlarm); device `TestHandlerMayUseTheDevice`; alarm `TestOnDataMaySend`; lldp `TestOnChangeMayUseTheAgent`; mrp `TestOnChangeMayReadStatus`; store `TestOnRecoverMayUseTheDir`; snmp (the provider of the test MIB reads the agent's statistics in every agent test, `newTestAgent`) | `l2.Matcher`, `rt.Consumer.OnUpdate`, `alarm.EndpointConfig.OnErr` | types without callbacks |
-| L10 Callback calls Close | store `TestOnRecoverMayUseTheDir` (`Dir` has no Close; the callback saves and deletes); device `TestCloseFromCallbacks` (every `Handler` method, `Authorize`, `Events`); controller `TestCloseFromOnState` (`Device.Close` and `Controller.Close`) | | the library's own extension points: their documentation forbids calling `Close` from them, because `Close` waits for the goroutine the callback runs on (`alarm.EndpointConfig`, `lldp.AgentOptions`, `mrp.Config`) |
-| L11 Slow callback | alarm `TestSlowApplication`; rt `TestConsumerUpdateOutsideTheLock`, `TestOnUpdateDoesNotHoldTheDispatcher`, `TestBlockingUpdateDoesNotStopTheScheduler`, `TestBlockingReadDoesNotStopTheCyclicPath` (`Consumer.OnUpdate` runs on the consumer's delivery goroutine, the functions of `Provider.Update` and `Consumer.Read` on their caller's, none under a lock the scheduler or the dispatcher takes); device and controller `TestLoggingLane` (a Logger that takes nothing); device `TestBlockedReadFailsWithinItsDeadline` (a `ReadRecord` that does not return is abandoned at its request's deadline and keeps its reservation) | `l2.Matcher`, lldp and mrp `OnChange` (documented "must not block", run on the receiving goroutine) | types without callbacks |
+| L9 Callback calls a public method | controller `TestCallbacksMayUseTheDevice`, `TestCallbacksMayCallOtherAPIs` (OnState, OnAlarm, Metrics); device `TestHandlerMayUseTheDevice`, `TestCallbacksMayCallOtherAPIs`, `TestDCPCallbacksMayCallOtherAPIs`; rpc `TestServerHandlerMayUseTheServer`; alarm `TestOnDataMaySend`; lldp `TestOnChangeMayUseTheAgent`; mrp `TestOnChangeMayReadStatus`; store `TestOnRecoverMayUseTheDir`; l2 `TestMatcherMayUseTheMux`; rt `TestProviderReentrancy`, `TestUpdateReentrancy`, `TestReadReentrancy`, `TestConsumerUpdateOutsideTheLock` (`OnUpdate`); snmp (the provider of the test MIB reads the agent's statistics in every agent test, `newTestAgent`) | `alarm.EndpointConfig.OnErr` (it runs on the goroutine of OnData, with no lock held, but no test calls the endpoint from it) | types without callbacks |
+| L10 Callback calls Close | device `TestCloseFromCallbacks` (every `Handler` method with an AR, `Authorize`, `Events`, `Metrics`, `Store.Save`), `TestDCPCallbackCallsClose` (the DCP methods, `ApplyIP`, `SetDHCP`, `DCPPolicy.Authorize`); controller `TestCloseFromOnState` (`Device.Close` and `Controller.Close`), `TestCloseFromObservers` (`Metrics`, `Allowlist.Refused`); rpc `TestServerCloseFromHandler`; alarm `TestCloseFromOnData`; lldp `TestCloseAbandonsLocal` (`Local`), `TestCloseFromOnChange`; mrp `TestCloseFromOnChange`; l2 `TestMatcherMayUseTheMux`; rt `TestProviderCloseAbandons` (`Fill`), `TestConsumerCloseAbandons` (`OnUpdate`); store `TestOnRecoverMayUseTheDir` (`Dir` has no Close; the callback saves and deletes). Close called from a callback does not wait for that callback; the components whose Close waits for one at a bound (alarm `Endpoint`) return at it | | types without callbacks |
+| L11 Slow callback | alarm `TestSlowApplication`, `TestErrDoesNotHoldTheManager`; rt `TestConsumerUpdateOutsideTheLock`, `TestOnUpdateDoesNotHoldTheDispatcher`, `TestBlockingUpdateDoesNotStopTheScheduler`, `TestBlockingReadDoesNotStopTheCyclicPath` (`Consumer.OnUpdate` runs on the consumer's delivery goroutine, the functions of `Provider.Update` and `Consumer.Read` on their caller's, none under a lock the scheduler or the dispatcher takes); device `TestBlockedReadFailsWithinItsDeadline`, `TestBlockedCallbackLeavesOtherARs` (a `Handler` method that does not return is abandoned at its deadline or its AR's abort and holds no other AR); controller `TestOnStateDoesNotHoldTheLifecycle`, `TestOnAlarmDoesNotWithholdTheAck`; rpc `TestServerHandlerMayUseTheServer`; l2 `TestMatcherBlocksItsSubscriptionOnly`; lldp `TestOnChangeDoesNotHoldTheAgent`, `TestBlockedLocalDoesNotStopTheAgent`; mrp `TestOnChangeDoesNotHoldTheRing`; store `TestBlockedOnRecoverHoldsItsLoadOnly`; every component's Logger (the Loggers table below) | | types without callbacks |
 | L12 Queue at capacity | l2 `TestOverflow`; dcp `TestClientQueueFull`, `TestLimiter`, `TestRateLimits`, `TestIdentifyBound`; rpc `TestNewerCallOnExecutingActivityRefused`, `TestServerBusy`, `TestServerWorkerWaitBounded`, `TestServerCancel`; device `TestApplicationBudget` (every reservation for application code taken: Read, Write, PrmBegin and Connect refused at once, Release served); snmp `TestRateLimit`; netstack `TestReceiveFiltering`, `TestARPTableBound`; bridge `TestFDBBoundAndFlush`; vnet `TestQueueOverflow`; lldp `TestAgentTable` | the subscription queue of `mrp.Entity` (counted in the Mux only); a counter for a full LLDP neighbor table and for a full ARP table | |
 | L13 Concurrent sessions | device `TestConcurrentConnects`, `TestTwoConnectsBothAccepted`, `TestConcurrentConnectsOneARUUID`, `TestApplicationReadyFaultFromOtherController`; rpc `TestConcurrentCalls`; e2e (shared device) | | single-session types |
 | L14 Failure during construction | device `TestNewFailureReleases` and controller `TestNewFailureReleases` (each socket failing in turn: the sockets opened before are closed, no goroutine left); dcp `TestNewClientClosedMux`; alarm `TestNewManagerClosedMux`; rt `TestDispatcherClosedMux`; lldp `TestNewAgentErrors`; store `TestDirOpen`, `TestDirFailures`; mrp `TestTestIntervalValidated` | afpacket and bpf: the descriptor after a failed bind; `mrp.New` when the second Subscribe fails | |
@@ -65,37 +65,132 @@ Long-lived types: `l2.Mux` and `Subscription`, `dcp.Client`,
 
 ## Callback regression evidence (policy 1.8)
 
-The rows of otfabric/engineering `standards/concurrency.md` (C1 to C12)
-that the tests below cover. The full matrix of every callback (each row,
-or n/a with the reason) is not written yet; this table lists what exists,
-and the matrix of `rt.Provider` and `lldp.Agent` follows it.
+The rows of otfabric/engineering `standards/concurrency.md`, C1 to C12,
+for every function value of the public API that runs application code.
+Each cell names the tests that check the row, read from their bodies, or
+says why the row does not apply. A test named without a package is in
+the package of the table's component. Here C2 is a call back into the
+API that called the callback (the same Device, AR, server or endpoint),
+and C3 a call of the component's other methods, or of another
+component, while the operation that called it is in progress.
 
-| Row | Tests |
-|-----|-------|
-| C1 A callback blocks | device `TestCloseAbandonsABlockedCallback` (ReadRecord, AlarmAck, StateChanged, Authorize, `Store.Save`); controller `TestCloseAbandonsOnAlarm`; dcp `TestCloseAbandonsAPolicyCallback`; guard `TestExecAbandon` |
-| C2 A callback re-enters the API that called it | device `TestAbortARFromCallbacks` (`AbortAR` from every `Handler` method that has an AR, `Authorize` and `Events`; from AlarmAck it deadlocked before v0.29.0), `TestHandlerMayUseTheDevice`; controller `TestCallbacksMayUseTheDevice` |
-| C4 A callback calls Close | device `TestCloseFromCallbacks`; controller `TestCloseFromOnState` |
-| C10 Panic or Goexit | device `TestGuardedHandler`, `TestHandlerGoexitKeepsDevice`, `TestMetricsFailureChangesNothing`; controller `TestCallbackFailures`; dcp `TestStationAndAuditFailures`; guard `TestExecCall` |
-| C11 Shutdown while a callback is abandoned | device `TestCloseAbandonsABlockedCallback`; controller `TestCloseAbandonsOnAlarm`; dcp `TestCloseAbandonsAPolicyCallback`: `Close` returns within `CloseTimeout`, the callback is the only goroutine left and counted (`leakcheck.Abandoned`), and once it returns nothing is left |
-| C12 No callback configured | `TestCyclicPathAllocatesNothingUnset`, rt `TestProviderTickAllocs` |
+The reasons a row does not apply:
 
-`rt.Provider` (`Fill`, `Send`; the device's and the controller's own are
-inline, `hook.RTProviderInline`) and `lldp.Agent` (`Local`), every row:
+- **obs** (C7): the callback reports; what it returns decides nothing,
+  so a late return authorizes nothing.
+- **dec** (C8): the callback decides or supplies data and is not an
+  observer; its failure is row C10.
+- **mem** (C9): the callback keeps nothing across a restart.
+- **cyc** (C12): the callback is off the cyclic path; unset, it costs a
+  nil check per event. The cyclic path itself: device
+  `TestCyclicPathAllocatesNothingUnset`, `TestCyclicPathAllocatesNothingWithALogger`,
+  rt `TestCyclicPathAllocs`, `TestProviderTickAllocs`, `TestConsumerHandleAllocs`.
+- **life** (C6): one delivery goroutine serves the callback for the
+  component's whole life, and the component has no restart: a blocked
+  call is never joined by a second one.
+- **sync** (C5, C6, C11): the callback runs on its caller's goroutine,
+  with no lock of the component held, and is never abandoned: there is
+  no capacity to exhaust, no generation and nothing for Close to wait for.
 
-| Row | `rt.Provider` `Fill`, `Send` | `lldp.Agent` `Local` |
-|-----|------------------------------|----------------------|
-| C1 | `TestTickDoesNotWaitForTheApplication` (each `Tick` returns while `Fill` or `Send` blocks; the frames carry the last C_SDU), `TestFillOverrunKeepsTheLastGood`, `TestSendOverrunAndFailures` | `TestBlockedLocalDoesNotStopTheAgent` (frames go on with the last information; `Close` returns), `TestLocalTimeoutAnnouncesTheLastGood` |
-| C2 | `TestProviderReentrancy` (`Fill` calls `Update`, `SetDataStatus`, `Stats` and `Tick`; `Send` calls `Stats` and `SetDestination`) | `TestCloseAbandonsLocal` (`Close` from `Local`, which runs without the agent's lock) |
-| C3 | `TestProviderReentrancy`: `Fill` and `Send` run without `mu` and `tick` | n/a: `Local` runs without the agent's lock |
-| C4 | `TestProviderCloseAbandons` (`Close` from `Fill`) | `TestCloseAbandonsLocal` |
-| C5 | `TestFillOverrunKeepsTheLastGood`: one `Fill` and one `Send` at most; a `Tick` meanwhile counts an overrun and starts nothing | `TestLocalTimeoutAnnouncesTheLastGood`: no second call while one runs |
-| C6 | `TestFillOverrunKeepsTheLastGood` (10 Ticks over a blocked `Fill`: one call, two goroutines) | `TestLocalTimeoutAnnouncesTheLastGood` (one call running however often the agent sends) |
-| C7 | `TestFillFailuresChangeNothing` (late: after `FillTimeout`), `TestProviderCloseAbandons` (after `Close`) | `TestLocalTimeoutAnnouncesTheLastGood` (the late result is not announced) |
-| C8 | n/a: neither is an observer | n/a |
-| C9 | n/a: no persistence | n/a |
-| C10 | `TestApplicationFailureDoesNotReachTick` (panic, `Goexit`), `TestFillFailuresChangeNothing`, `TestSendOverrunAndFailures` | `TestLocalFailureDoesNotReachSendNow` (panic, `Goexit`) |
-| C11 | `TestProviderCloseAbandons` (`Close` returns while `Fill` blocks; `Stats().Running` until it returns) | `TestCloseAbandonsLocal` (`LocalCalls().Abandoned` until it returns) |
-| C12 | `TestProviderTickAllocs` (no allocation per `Tick`, the application's functions or the library's) | n/a: without `Local` the agent sends nothing, and it is not on a cyclic path |
+### device.Handler
+
+Every method runs on a goroutine of its own that a device goroutine waits
+for (`internal/guard.Exec`); handler.go says which and for how long.
+
+| Callback | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ReadRecord | `TestBlockedReadFailsWithinItsDeadline` | `TestHandlerMayUseTheDevice`, `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestApplicationBudget` | `TestBlockedReadFailsWithinItsDeadline` | `TestBlockedReadFailsWithinItsDeadline` ("read error"; the late data reach nobody) | dec | mem | `TestGuardedHandler` | `TestCloseAbandonsABlockedCallback` | `TestNoApplicationCodeNoReservation` |
+| WriteRecord | `TestBlockedCallbackLeavesOtherARs` | `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestApplicationBudget` | `TestApplicationBudget`; guard `TestCallForHoldsTheReservation` (the request's place is kept until it returns) | `TestLateModeledWriteNotStored`, `TestStoreRecordHandoverBetweenCheckAndStore` | dec | n/a: what the application stores is its own; the device stores a modeled write only on a timely nil (C7) | `TestGuardedHandler`, `TestHandlerGoexitKeepsDevice` | `TestCloseAbandonsABlockedCallback` | `TestNoApplicationCodeNoReservation` |
+| PrmEnd | `TestBlockedCallbackLeavesOtherARs` | `TestHandlerMayUseTheDevice`, `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestPrmEndAbandonedAcrossARs` | `TestPrmEndAbandonedAcrossARs` | `TestPrmEndAbandonedAcrossARs` (a late nil makes no AR ready) | dec | mem | `TestGuardedHandler` | `TestCloseAbandonsABlockedCallback` | cyc |
+| AlarmAck | `TestBlockedCallbackLeavesOtherARs` | `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestAlarmAckAbandonedAcrossARs` | `TestAlarmAckAbandonedAcrossARs` | obs | `TestGuardedHandler` | mem | `TestGuardedHandler` | `TestCloseAbandonsABlockedCallback` | cyc |
+| StateChanged | `TestBlockedCallbackLeavesOtherARs` | `TestHandlerMayUseTheDevice`, `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestSecurityEventsAdmittedWhileMetricsBlocks` (the queue it shares with Metrics, full: losses counted) | life | obs | `TestGuardedHandler`, `TestHandlerGoexitKeepsDevice` | mem | `TestGuardedHandler`, `TestHandlerGoexitKeepsDevice` | `TestCloseAbandonsABlockedCallback` | cyc |
+| Signal, ResetToFactory, NameChanged, IPChanged | `TestDCPCallbackDeadline` (Get answered), `TestSetCallbackDoesNotStallIdentify` | `TestDCPCallbacksMayCallOtherAPIs`, `TestHandlerMayUseTheDevice` (NameChanged) | `TestDCPCallbacksMayCallOtherAPIs` | `TestDCPCallbackCallsClose` | `TestDCPCallbackDeadline` ("resource error" while one runs) | `TestDCPCallbackDeadline` (one call at a time) | `TestDCPCallbackDeadline` (never answered as carried out) | `TestGuardedHandler` (the three that report) | `TestRefusedPermanentSetNotStored`; the persistence is the Store's row | `TestGuardedHandler` | `TestDCPCallbackCloseWhileBlocked` | cyc |
+
+### device.Config
+
+| Callback | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Authorize | `TestApplicationBudget` (other sources keep theirs), `TestSetCallbackDoesNotStallIdentify` | `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks`, `TestDCPCallbackCallsClose` | `TestApplicationBudget` | `TestApplicationBudget`; guard `TestCallForHoldsTheReservation` | `TestAuthorizeLateAllow`, `TestAuthorizeConnectReplacedMeanwhile` | dec | mem | `TestAuthorizeFailures`, `TestGuardedHandler` | `TestCloseAbandonsABlockedCallback` | `TestNoApplicationCodeNoReservation` |
+| Events | `TestBlockedEventsDoNotStopMetrics` | `TestAbortARFromCallbacks` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestSecurityEventFlood`, `TestSecurityEventsAdmittedWhileMetricsBlocks` | `TestSecurityEventFlood` (no goroutine per event) | obs | `TestAuthorizeRecordAllowed` (one that panics changes nothing) | mem | `TestAuthorizeRecordAllowed` | `TestBlockedEventsDoNotStopMetrics` | `TestNoApplicationCodeNoReservation` |
+| Metrics | `TestRecordMetricsDoNotWithholdTheResponse`, `TestAlarmMetricsDoNotWithholdTheAlarm` | `TestCallbacksMayCallOtherAPIs` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestSecurityEventsAdmittedWhileMetricsBlocks` | life | obs | `TestMetricsFailureChangesNothing` | mem | `TestMetricsFailureChangesNothing` | `TestCloseAbandonsABlockedCallback` | `TestCyclicPathAllocatesNothingUnset` |
+| Store Save | `TestSaveDoesNotStallIdentify` | n/a: a Store is given no Device; it may reach it only through the application, which is C3 | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromCallbacks` | `TestStoreBusyRefusesAnotherChange` | `TestStoreNoReconcileWhileASaveRuns`, `TestStoreSaveBoundByTheRequestDeadline` | `TestStoreTimeoutFencesUntilReconciled`, `TestStoreSaveEndsWithItsRequest` | dec | `TestStoreTimeoutFencesUntilReconciled`, `TestStoreErrorNotCommitted`, `TestStoreReconcileFailureKeepsTheFence` | `TestStorePanicIsAFailure` | `TestCloseAbandonsABlockedCallback` | cyc |
+| Store Load | n/a: called once, in New, before any goroutine of the device starts | n/a: there is no Device yet | n/a: as C2 | n/a: as C2 | sync | sync | n/a: New waits for it | dec | `TestPersistLoad`, `TestSNMPAdjustStoredInvalid` | `TestPersistLoad` | sync | cyc |
+| ApplyIP, SetDHCP | `TestDCPCallbackDeadline` | `TestDCPCallbacksMayCallOtherAPIs` | `TestDCPCallbacksMayCallOtherAPIs` | `TestDCPCallbackCallsClose` | `TestDCPCallbackDeadline` | `TestDCPCallbackDeadline` | `TestDCPCallbackDeadline`, `TestDCPEffectLateResult` | dec | the Store's row | `TestDCPConfigCallbackFails` | `TestDCPCallbackCloseWhileBlocked` | cyc |
+| DCPPolicy Authorize, Audit | `TestSetCallbackDoesNotStallIdentify` | `TestDCPCallbacksMayCallOtherAPIs` | `TestDCPCallbacksMayCallOtherAPIs` | `TestDCPCallbackCallsClose` (Authorize) | `TestDCPCallbackDeadline` (Authorize) | `TestDCPCallbackDeadline` (Authorize) | `TestDCPCallbackDeadline` (Authorize); Audit: obs | Audit: dcp `TestStationAndAuditFailures` | mem | dcp `TestAuthorizeFailures`, `TestStationAndAuditFailures` | `TestDCPCallbackCloseWhileBlocked` (Authorize); Audit: dcp `TestCloseAbandonsAPolicyCallback` | cyc |
+
+### dcp
+
+The device is the library's `Station`; the device rows above check the
+same Exec through it.
+
+| Callback | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Policy.Authorize | `TestCloseAbandonsAPolicyCallback`, `TestSetRefusedWhileAnotherRuns` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbackCallsClose` | `TestSetRefusedWhileAnotherRuns` | `TestSetRefusedWhileAnotherRuns` (one Set at a time) | `TestSetDeadlineLateAllow`, `TestAuthorizeLateAllow` | dec | mem | `TestAuthorizeFailures` | `TestCloseAbandonsAPolicyCallback` | cyc |
+| Policy.Audit | `TestCloseAbandonsAPolicyCallback` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbacksMayCallOtherAPIs` | n/a: the responder's own Audit queue closes as guard `TestQueueCloseFromItsCallback`; no test from a standalone Responder | `TestAuthorizeRefusesEverySetBlock` (delivered + dropped = refused), `TestUnsupportedAuditLimited` | life | obs | `TestStationAndAuditFailures` | mem | `TestStationAndAuditFailures` | `TestCloseAbandonsAPolicyCallback` | cyc |
+| Station.Identity | `TestBlockedIdentityDoesNotStallIdentify` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbackCallsClose` | `TestBlockedIdentityDoesNotStallIdentify` (not called to answer Identify) | `TestBlockedIdentityDoesNotStallIdentify` | `TestIdentityFailureKeepsSnapshot` | dec | mem | `TestIdentityFailureKeepsSnapshot` | device `TestDCPCallbackCloseWhileBlocked` | cyc |
+| Station Set methods | `TestSetDeadlineAnswersAndKeepsSlot` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbackCallsClose` | `TestSetDeadlineAnswersAndKeepsSlot` | `TestSetDeadlineAnswersAndKeepsSlot` | `TestSetDeadlineAnswersAndKeepsSlot` | dec | device `TestRefusedPermanentSetNotStored` | `TestStationAndAuditFailures` | device `TestDCPCallbackCloseWhileBlocked` | cyc |
+| ForSet (SetContextStation), RejectSets (SetGuard) | `TestBlockedForSetAndRejectSets` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbacksMayCallOtherAPIs` | device `TestDCPCallbackCallsClose` | `TestBlockedForSetAndRejectSets` | `TestBlockedForSetAndRejectSets` | `TestBlockedForSetAndRejectSets` | dec | mem | `TestSetContextStation`, `TestRejectSetsFails` | `TestCloseAbandonsAPolicyCallback` (the same Exec) | cyc |
+| SetAllowlist.Refused | `TestSetAllowlistRefusedBounded` | `TestSetAllowlistRefusedBounded` (calls the Client) | n/a: it runs with no lock of the Client held, on the Client's own Exec | n/a: Close does not wait for it (`TestSetAllowlistRefusedBounded`) | `TestSetAllowlistRefusedAbandonedBounded` | `TestSetAllowlistRefusedAbandonedBounded` | obs | `TestSetAllowlistRefusedFails` | mem | `TestSetAllowlistRefusedFails` | `TestSetAllowlistRefusedBounded` | cyc |
+
+### controller
+
+| Callback | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| OnState | `TestOnStateDoesNotHoldTheLifecycle` | `TestCallbacksMayUseTheDevice`, `TestCallbacksMayCallOtherAPIs` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromOnState` | `TestOnStateBlockedAcrossReconnects`; guard `TestQueueNeverWaits` | `TestOnStateBlockedAcrossReconnects` | obs | `TestCallbackFailures` | mem | `TestCallbackFailures` | `TestOnStateBlockedAcrossReconnects` | cyc |
+| OnAlarm | `TestOnAlarmDoesNotWithholdTheAck` | `TestCallbacksMayUseTheDevice`, `TestCallbacksMayCallOtherAPIs` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromOnState` (the same notification goroutine and Close path) | `TestOnStateBlockedAcrossReconnects` (the queue it shares) | `TestOnStateBlockedAcrossReconnects` (the same goroutine) | obs (the alarm is acknowledged before) | `TestCallbackFailures` | mem | `TestCallbackFailures` | `TestCloseAbandonsOnAlarm` | cyc |
+| Metrics | `TestMetricsDoNotWithholdTheAck`, `TestMetricsDoNotHoldTheLifecycle` | `TestCallbacksMayCallOtherAPIs` | `TestCallbacksMayCallOtherAPIs` | `TestCloseFromObservers` | `TestRefusedAdmittedWhileMetricsBlocks` | life | obs | `TestObservationFailureLogged` | mem | `TestObservationFailureLogged` | `TestCloseAbandonsMetrics` | `TestControllerCallbacks` (nothing observed) |
+| Allowlist.Refused | `TestReparameterizeRefusedBlocking`, `TestBlockedRefusedDoesNotStopMetrics` | `TestReparameterizeRefusedReentrant`, `TestRefusedReentrantThroughTheApplicationsLock` | `TestRefusedOnTheControllersGoroutine` | `TestCloseFromObservers` | `TestBlockedRefusedDoesNotStopMetrics`, `TestRefusedAbandonedBounded` | `TestRefusedAbandonedBounded` | obs | `TestRecordClientWith` | mem | `TestRecordClientWith` | `TestBlockedRefusedDoesNotStopMetrics`; the application's calls: `TestRefusedBoundedByTheCallersContext` | `TestControllerCallbacks` |
+
+### rpc, alarm, lldp, mrp, l2, store
+
+| Callback | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| rpc.Server Handler | `TestServerHandlerMayUseTheServer`, `TestServerCancel` | `TestServerHandlerMayUseTheServer` | `TestServerHandlerMayUseTheServer` (a Client call to the same server) | `TestServerCloseFromHandler` | `TestServerWorkerWaitBounded`, `TestNewerCallOnExecutingActivityRefused`, `TestServerBusy` | n/a: a handler is abandoned only by Close; until then it keeps its worker, so at most Workers run (C5) | `TestServerCloseFromHandler`, `TestServerCloseAbandonsHandler` (nothing is sent for it) | dec | mem | `TestServerGuardsHandler` | `TestServerCloseAbandonsHandler` | cyc |
+| alarm OnData, OnErr | `TestSlowApplication`, `TestErrDoesNotHoldTheManager` | `TestOnDataMaySend` | n/a: they run with no lock of the endpoint or manager held (`TestOnDataMaySend`) | `TestCloseFromOnData` (OnErr: the same goroutine) | `TestSlowApplication` (queue of 32, then Busy) | n/a: an endpoint has one generation; each counts its abandoned call (EndpointStats.Abandoned) | obs | `TestCallbackFailuresAreContained` | mem | `TestCallbackFailuresAreContained` | `TestCallbackStats` | cyc |
+| lldp Local | `TestBlockedLocalDoesNotStopTheAgent`, `TestLocalTimeoutAnnouncesTheLastGood` | `TestCloseAbandonsLocal` | n/a: it runs without the agent's lock | `TestCloseAbandonsLocal` | `TestLocalTimeoutAnnouncesTheLastGood` | `TestLocalTimeoutAnnouncesTheLastGood` | `TestLocalTimeoutAnnouncesTheLastGood` | dec | mem | `TestLocalFailureDoesNotReachSendNow` | `TestCloseAbandonsLocal` | n/a: without Local the agent sends nothing |
+| lldp OnChange | `TestOnChangeDoesNotHoldTheAgent` | `TestOnChangeMayUseTheAgent` | n/a: it runs without the agent's lock | `TestCloseFromOnChange` | `TestNotificationStats` (coalesced) | life | obs | `TestOnChangePanicIsContained`, `TestNotificationStats` | mem | `TestOnChangePanicIsContained` | `TestNotificationStats` | cyc |
+| mrp OnChange | `TestOnChangeDoesNotHoldTheRing` | `TestOnChangeMayReadStatus` | n/a: it runs without the entity's lock | `TestCloseFromOnChange` | `TestNotificationsCoalesceAndAbandon` | life | obs | `TestOnChangePanicIsContained`, `TestNotificationFailuresCounted` | mem | `TestOnChangePanicIsContained` | `TestNotificationsCoalesceAndAbandon` | cyc |
+| l2.Matcher | `TestMatcherBlocksItsSubscriptionOnly` | `TestMatcherMayUseTheMux` | `TestMatcherMayUseTheMux` | `TestMatcherMayUseTheMux` | sync | sync | n/a: Recv waits for it; it is never abandoned | dec | mem | `TestMatcherPanicSkipsTheFrame`, `TestMatcherFailedCounted` | `TestMatcherMayUseTheMux` (Mux.Close while it blocks) | n/a: there is no unset Matcher; a subscription without one (`SubscribeSelector`) runs no callback |
+| store.DirOptions.OnRecover | `TestBlockedOnRecoverHoldsItsLoadOnly` | `TestOnRecoverMayUseTheDir` | `TestOnRecoverMayUseTheDir` | n/a: a Dir has no Close | sync | sync | obs | n/a: a run-time failure reaches the caller of Load (documented) | `TestDirRecovery` | n/a: as C8 | sync | cyc |
+
+### rt
+
+| Callback | C1 | C2 | C3 | C4 | C5 | C6 | C7 | C8 | C9 | C10 | C11 | C12 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ProviderConfig Fill, Send | `TestTickDoesNotWaitForTheApplication`, `TestFillOverrunKeepsTheLastGood`, `TestSendOverrunAndFailures` | `TestProviderReentrancy` | `TestProviderReentrancy` | `TestProviderCloseAbandons` | `TestFillOverrunKeepsTheLastGood` | `TestFillOverrunKeepsTheLastGood` | `TestFillFailuresChangeNothing`, `TestProviderCloseAbandons` | dec | mem | `TestApplicationFailureDoesNotReachTick`, `TestFillFailuresChangeNothing`, `TestSendOverrunAndFailures` | `TestProviderCloseAbandons` | `TestProviderTickAllocs` |
+| Provider.Update fn | `TestBlockingUpdateDoesNotStopTheScheduler` | `TestUpdateReentrancy` | `TestUpdateReentrancy` | n/a: Close takes no lock fn could hold; fn runs on the caller's goroutine | sync | sync | n/a: Update waits for fn | dec | mem | `TestUpdateAndReadFailures` | sync | `TestCyclicPathAllocs` |
+| Consumer.OnUpdate | `TestOnUpdateDoesNotHoldTheDispatcher`, `TestConsumerUpdateOutsideTheLock` | `TestConsumerUpdateOutsideTheLock` | `TestConsumerUpdateOutsideTheLock` | `TestConsumerCloseAbandons` | `TestOnUpdateOverrun` | life | obs | `TestOnUpdateFailuresAreContained`, `TestOnUpdateFailedCounted` | mem | `TestOnUpdateFailuresAreContained` | `TestConsumerCloseAbandons` | `TestCyclicPathAllocs`, `TestConsumerHandleAllocs` |
+| Consumer.Read fn | `TestBlockingReadDoesNotStopTheCyclicPath` | `TestReadReentrancy` | `TestReadReentrancy` | n/a: as Update | sync | sync | n/a: Read waits for fn | dec | mem | `TestUpdateAndReadFailures` | sync | `TestCyclicPathAllocs` |
+
+### Loggers
+
+Every component but `controller.RecordClient` logs through a bounded
+queue of its own (`internal/logx.Lane`); the controller and the device
+pass theirs to their parts. The lane's rows: logx `TestLaneNeverWaits`
+(C1, C5, C11: never waits, drops counted, Close at its bound),
+`TestLaneLoggerFailures` and `TestLoggerPanicKeepsTheProcess` (C8, C10),
+`TestLaneLevel` and `TestLevelEnablerFilters` (C12: entries of a level the
+Logger does not take are not built). The rows below check that each
+component logs through it: a Logger that blocks leaves the component
+working and its Close bounded (C1, C11).
+
+| Component | C1, C11 with a blocked Logger | Other rows |
+|---|---|---|
+| device | `TestLoggerBlockedAtExpiryOtherARRuns`, `TestSRWithABlockedLogger`, `TestLoggingLane`, `TestLoggingLaneAcyclic` | C8 `TestLoggingLane`; C12 `TestCyclicPathAllocatesNothingWithALogger`, `TestNopLoggerHasNoLane` |
+| controller | `TestLoggingLane` | C8 `TestLoggingLane` |
+| dcp Responder | `TestResponderLoggerDoesNotStopIdentify` | |
+| dcp Client | `TestClientLoggerDoesNotStopTheClient` | |
+| rpc Server | `TestServerLoggerDoesNotStopTheReadLoop` | |
+| rpc Client | `TestClientLoggerDoesNotStopTheReadLoop` | |
+| lldp | `TestBlockedLoggerDoesNotStopTheAgent` | |
+| mrp | `TestBlockedLoggerDoesNotHoldTheRing` | |
+| snmp | `TestBlockedLoggerDoesNotStopServe` | |
+| l2/bridge | `TestBlockedLoggerDoesNotStopTheBridge` | |
+| RecordClientOptions | n/a: the client has no goroutine and no Close; the Logger runs on the goroutine of the refused call, which it holds alone (documented) | |
+
+For every Logger, C2 to C4, C6, C7 and C9 do not apply: a Logger is
+given no component to call, it is served by one lane goroutine for the
+component's life, it decides nothing and keeps nothing.
 
 The end of an AR (one teardown per AR incarnation): device
 `TestAbortARIsARequest` (the abort is admitted at once and refuses the AR;

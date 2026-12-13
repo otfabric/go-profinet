@@ -163,7 +163,9 @@ type EndpointConfig struct {
 	// when that is full they are left to the peer's retransmission
 	// (EndpointStats.Busy). One that panics or ends its goroutine
 	// (runtime.Goexit) is counted (EndpointStats.Failed) and the
-	// endpoint goes on with the next PDU.
+	// endpoint goes on with the next PDU. It may call Close, which waits
+	// at most a second for a call in progress (so also for the one it is
+	// called from) and then abandons it (EndpointStats.Abandoned).
 	OnData func(varPart []byte)
 	// OnErr is called when the peer sends an ERR PDU (an abort), on the
 	// endpoint's own goroutine as OnData is: the manager's receiving

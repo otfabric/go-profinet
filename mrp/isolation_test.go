@@ -97,3 +97,32 @@ func TestOnChangePanicIsContained(t *testing.T) {
 	r.wait("the second port", func(s Status) bool { return s.State == StatePT && s.Blocked[1] })
 	eventually(t, 10*time.Second, "the next OnChange", func() bool { return r.changes.Load() > before })
 }
+
+// TestCloseFromOnChange (C4): Close called from OnChange does not wait
+// for the call it is made from: it returns well within its second, and
+// the call is not counted as abandoned.
+func TestCloseFromOnChange(t *testing.T) {
+	r := newRig(t, RoleClient, quiet, [2]bool{true, false})
+	took := make(chan time.Duration, 1)
+	var once sync.Once
+	closeFrom := func() {
+		once.Do(func() {
+			start := time.Now()
+			_ = r.ent.Close()
+			took <- time.Since(start)
+		})
+	}
+	r.onChange.Store(&closeFrom)
+	r.ports[1].SetLinkUp(true)
+	select {
+	case d := <-took:
+		if d > 500*time.Millisecond {
+			t.Fatalf("Close from OnChange took %s", d)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close from OnChange did not return")
+	}
+	if s := r.ent.Notifications(); s.Abandoned != 0 {
+		t.Fatalf("notifications %+v", s)
+	}
+}
