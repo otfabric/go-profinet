@@ -178,6 +178,7 @@ func TestNewOversizeModel(t *testing.T) {
 // record too large for its block: the encoder panicked inside the RPC
 // server. The read is now answered with an error status.
 func TestDiagnosisReadTooLarge(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	d, _ := n.device(nil)
 	for i := range 12000 {

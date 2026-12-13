@@ -51,6 +51,7 @@ func portMismatch(d *Device, subslot uint16) []uint16 {
 // without MRP port status and a check without the bit report none. Before,
 // the record was refused.
 func TestMRPDomainCheck(t *testing.T) {
+	t.Parallel()
 	dom := [16]byte{0xD0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
 	other := [16]byte{0xEE, 1}
 	// Port 2 is on the test segment and on the ring.
@@ -215,6 +216,7 @@ func TestWrittenProfile(t *testing.T) {
 // Before, the timers were ignored and a new priority alone did not reach
 // the entity.
 func TestMRPAdjustTimers(t *testing.T) {
+	t.Parallel()
 	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient})
 	x := newPDevPeer(t, n, d)
 	cfg := func() MRPConfig {
@@ -288,6 +290,7 @@ func TestMRPAdjustTimers(t *testing.T) {
 // the write was refused but left the new configuration recorded and no
 // entity running.
 func TestMRPAdjustRollback(t *testing.T) {
+	t.Parallel()
 	dom := [16]byte{0xD0, 7}
 	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient, Domain: dom, DomainName: "ring-a"})
 	x := newPDevPeer(t, n, d)
@@ -342,6 +345,7 @@ func TestMRPAdjustRollback(t *testing.T) {
 // Before, the check stayed after a domain change and compared the
 // neighbor with a domain it did not name.
 func TestMRPCheckLifecycle(t *testing.T) {
+	t.Parallel()
 	dom := [16]byte{0xD0, 1}
 	other := [16]byte{0xEE, 1}
 	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient, Domain: dom, DomainName: "ring-x", RingPorts: [2]int{1, 2}})
@@ -404,6 +408,7 @@ func TestMRPCheckLifecycle(t *testing.T) {
 // several ARs at once). Before, the rollback restored the check the
 // adjustment had found and discarded the write that succeeded meanwhile.
 func TestMRPCheckDuringAdjustRollback(t *testing.T) {
+	t.Parallel()
 	dom := [16]byte{0xD0, 7}
 	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient, Domain: dom, DomainName: "ring-a"})
 	x := newPDevPeer(t, n, d)

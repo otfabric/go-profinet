@@ -26,6 +26,46 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.34.1
+
+**Date:** 2026-12-13
+**Previous release:** v0.34.0
+
+## Summary
+
+No library change: the API and the behaviour are those of v0.34.0. This
+release fixes CI: under the race detector the `device` package's tests
+took 115–120 s of the shared workflow's fixed 120 s (91–100 s before
+v0.34.0's new tests), so the Race jobs failed at random.
+
+## Changes
+
+### Tests
+
+- **`device` tests that mostly wait on timers run in parallel**
+  (`t.Parallel()`, 39 tests and the independent subtests of seven): the
+  package takes about 51 s under `-race` locally, where it took 129 s.
+  Tests that count goroutines or allocations, and those with tight timing
+  bounds (under three times their measured time, or depending on a single
+  frame within 24–200 ms), stay sequential; Go runs them before the
+  parallel ones, alone. No assertion and no timer setting changed.
+- **`TestHandlerMayUseTheDevice`** waited once for the third StateChanged
+  call, which is delivered after the AR reaches Data; it waits for it, up
+  to 5 s.
+- **`TestBlockedCallbackLeavesOtherARs`** (StateChanged case): its setup
+  goroutine could fail the test after it had ended; the test waits for it
+  before the device closes.
+
+A guarded callback costs about 2 µs more than in v0.33.3 (the goroutine
+ID read from `runtime.Stack` on each call, v0.34.0); a CPU profile of the
+slowest test puts it near 1% of the time, so it is left as it is.
+
+### Breaking
+
+None.
+
+---
+
 ## v0.34.0
 
 **Date:** 2026-12-13

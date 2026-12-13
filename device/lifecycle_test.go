@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/otfabric/go-profinet/controller"
 	"github.com/otfabric/go-profinet/dcp"
@@ -108,6 +109,7 @@ func TestNewFailureReleases(t *testing.T) {
 // TestCloseConcurrent: Close of a device with an AR from several
 // goroutines at once (contract row L2): all return and the AR is gone.
 func TestCloseConcurrent(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	h := newRecHandler()
 	d, _ := n.device(h)
@@ -182,10 +184,10 @@ func TestHandlerMayUseTheDevice(t *testing.T) {
 	p := n.peer(d, "192.168.0.2", true)
 	req := p.ioCAR()
 	p.establish(req)
-	// Parameterizing, PrmEnd, the states up to Data.
-	if h.calls.Load() < 3 {
-		t.Fatalf("%d handler calls returned", h.calls.Load())
-	}
+	// Parameterizing, PrmEnd, the states up to Data. StateChanged is
+	// reported on the observation lane, after the AR reached the state:
+	// its calls may still be on their way when establish returns.
+	eventually(t, 5*time.Second, "3 handler calls returned", func() bool { return h.calls.Load() >= 3 })
 	before := h.calls.Load()
 	// A user record the model does not have is the handler's to answer.
 	_, _ = p.rc.Read(context.Background(), req.AR.ARUUID, controller.Record{Slot: 1, Subslot: 1, Index: 0x7000}, 0)

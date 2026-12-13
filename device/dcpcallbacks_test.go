@@ -121,8 +121,10 @@ const closeMargin = 3 * time.Second
 // TestDCPCallbackCallsClose: Close called from each application callback
 // of a DCP Set returns within CloseTimeout and its margin (C4).
 func TestDCPCallbackCallsClose(t *testing.T) {
+	t.Parallel()
 	for _, c := range dcpCallbacks() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			n := newNet(t)
 			var d *Device
 			took := make(chan time.Duration, 1)
@@ -153,8 +155,10 @@ func TestDCPCallbackCallsClose(t *testing.T) {
 // and its margin; the callback is accounted as abandoned until it
 // returns, and then nothing is left running (C11).
 func TestDCPCallbackCloseWhileBlocked(t *testing.T) {
+	t.Parallel()
 	for _, c := range dcpCallbacks() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			n := newNet(t)
 			g := newGate()
 			t.Cleanup(g.open)
@@ -195,9 +199,11 @@ func TestDCPCallbackCloseWhileBlocked(t *testing.T) {
 // answered meanwhile (C1); further Sets are refused with "resource error"
 // while the abandoned callback runs (C5), and accepted once it returned.
 func TestDCPCallbackDeadline(t *testing.T) {
+	t.Parallel()
 	const deadline = 200 * time.Millisecond
 	for _, c := range dcpCallbacks() {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			n := newNet(t)
 			g := newGate()
 			t.Cleanup(g.open)

@@ -107,6 +107,7 @@ func TestOutstandingDiagnosisNotOwed(t *testing.T) {
 // was checked against the refused one, accepted, and left the port with
 // a domain the interface does not have.
 func TestMRPPortAdjustDuringAdjustRollback(t *testing.T) {
+	t.Parallel()
 	dom, other := [16]byte{0xD0, 8}, [16]byte{0xD0, 9}
 	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient, Domain: dom, DomainName: "ring-p"})
 	x := newPDevPeer(t, n, d)

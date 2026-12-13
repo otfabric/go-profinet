@@ -137,6 +137,7 @@ func TestRefusedPermanentSetNotStored(t *testing.T) {
 // A Connect still running when Close begins leaves no AR and no callback
 // after Close returns.
 func TestCloseDuringConnect(t *testing.T) {
+	t.Parallel()
 	n := newNet(t)
 	h := newRecHandler()
 	d, _ := n.device(h)
@@ -276,7 +277,11 @@ func appReadyFaultRun(t *testing.T, mode string) {
 // A controller's FAULT on the activities of its own ApplicationReady calls
 // does not end another controller's AR.
 func TestApplicationReadyFaultFromOtherController(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"learned", "random", "none"} {
-		t.Run(mode, func(t *testing.T) { appReadyFaultRun(t, mode) })
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			appReadyFaultRun(t, mode)
+		})
 	}
 }

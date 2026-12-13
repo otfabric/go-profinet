@@ -14,6 +14,7 @@ import (
 // (p-net v2.0.0 PF_LLDP_TTL), not the generic 20 s of interval × 4;
 // another interval keeps the generic TTL.
 func TestDeviceLLDPTTL(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name     string
 		interval time.Duration
@@ -25,6 +26,7 @@ func TestDeviceLLDPTTL(t *testing.T) {
 		{"short interval", 100 * time.Millisecond, 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			n := newNet(t)
 			n.device(nil, func(cfg *Config) { cfg.LLDPInterval = c.interval })
 			rx := n.node("")

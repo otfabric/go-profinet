@@ -150,6 +150,7 @@ func (h *blockingReads) ReadRecord(context.Context, RecordRequest) ([]byte, erro
 // refused at once. Once they return, nothing stays taken, and the next
 // round behaves the same.
 func TestBlockedReadFailsWithinItsDeadline(t *testing.T) {
+	t.Parallel()
 	h := &blockingReads{entered: make(chan struct{}, appWorkers)}
 	n := newNet(t)
 	d, _ := n.device(h, func(c *Config) { c.rpcTimeout = 300 * time.Millisecond })

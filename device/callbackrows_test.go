@@ -323,8 +323,10 @@ func (c *crossSite) check(t *testing.T) {
 // return: no device lock is held across a callback, and no method waits
 // for one. The operation completes once the callback returns.
 func TestCallbacksMayCallOtherAPIs(t *testing.T) {
+	t.Parallel()
 	for _, site := range []string{"ReadRecord", "WriteRecord", "PrmEnd", "AlarmAck", "StateChanged", "Authorize", "Events", "Metrics", "Save"} {
 		t.Run(site, func(t *testing.T) {
+			t.Parallel()
 			n := newNet(t)
 			c := newCrossSite(site)
 			defer c.open()
@@ -466,8 +468,10 @@ func (h *firstBlocks) StateChanged(ar ARInfo, from, to ARState) {
 // timeout (PrmEnd's deadline); an AlarmAck or a StateChanged holds only the reports behind
 // it (the alarm goroutine of its AR, the observation goroutine).
 func TestBlockedCallbackLeavesOtherARs(t *testing.T) {
+	t.Parallel()
 	for _, site := range []string{"WriteRecord", "PrmEnd", "AlarmAck", "StateChanged"} {
 		t.Run(site, func(t *testing.T) {
+			t.Parallel()
 			n := newNet(t)
 			h := &firstBlocks{recHandler: newRecHandler(), site: site, entered: make(chan struct{}), gate: make(chan struct{})}
 			defer close(h.gate)
@@ -491,7 +495,15 @@ func TestBlockedCallbackLeavesOtherARs(t *testing.T) {
 					t.Fatal(err)
 				}
 			case "StateChanged":
-				go func() { a.establish(reqA) }()
+				// The establish reports to t: it ends before the subtest
+				// does (this cleanup runs after the gate opened and
+				// before the device closes).
+				established := make(chan struct{})
+				t.Cleanup(func() { <-established })
+				go func() {
+					defer close(established)
+					a.establish(reqA)
+				}()
 			default:
 				resp := a.establish(reqA)
 				a.acknowledging(reqA, resp)
