@@ -152,11 +152,17 @@ type Consumer struct {
 	// on the receiving goroutine.
 
 	// onUpdate is the application's, run on the consumer's delivery
-	// goroutine: box holds the newest C_SDU not yet delivered (boxFull)
-	// and its status, delivering is set while a delivery goroutine runs
-	// (all guarded by bmu).
+	// goroutine: box holds the newest C_SDU not yet delivered (boxFull),
+	// its status and the function to deliver it to (all guarded by bmu).
+	// Handle starts the goroutine with the first C_SDU it posts (started,
+	// guarded by hmu) and wakes it through wake, a buffer of one: a wake
+	// pending is enough, as the goroutine delivers the newest C_SDU.
 
 	// out is the delivery goroutine's copy for onUpdate.
+
+	// rmu guards rbuf, Read's copy of the C_SDU for its function. A Read
+	// that finds it in use (concurrent or nested) copies into a buffer
+	// of its own.
 
 }
 ```
@@ -185,7 +191,23 @@ Arm ends the startup grace: from now, the data hold time applies even when no fr
 func (c *Consumer) Check(now time.Time) bool
 ```
 
-Check reports whether the watchdog expired at now. It returns true once per expiry; a frame that arrives afterwards re-arms it.
+Check reports whether the watchdog expired at now. It returns true once per expiry; a frame that arrives afterwards re-arms it. The scheduler calls it; it takes the consumer's lock briefly, which no application code ever holds, and does not allocate.
+
+#### func (Consumer) Close
+
+```go
+func (c *Consumer) Close()
+```
+
+Close ends the delivery goroutine: OnUpdate is not called afterwards. It does not wait for an OnUpdate call still running, which is abandoned and ends its goroutine when it returns. Handle, Check, Read and Stats go on working. It is safe to call more than once and from multiple goroutines, OnUpdate included.
+
+#### func (Consumer) CopyData
+
+```go
+func (c *Consumer) CopyData(dst []byte) (n int, s DataStatus, ok bool)
+```
+
+CopyData copies the newest C\_SDU into dst and returns the number of octets copied (the shorter of the two lengths), its DataStatus and whether a qualifying frame has arrived. It calls no application code, holds the consumer's lock only for the copy and does not allocate.
 
 #### func (Consumer) FrameID
 
@@ -201,7 +223,7 @@ FrameID returns the FrameID the consumer receives.
 func (c *Consumer) Handle(f *ethernet.Frame, now time.Time)
 ```
 
-Handle processes one received frame.
+Handle processes one received frame. The Dispatcher calls it on its receiving goroutine. It takes the consumer's lock only to check and copy the frame, never calls application code (OnUpdate runs on the delivery goroutine, the function of a Read on its caller's), never waits for it, and does not allocate.
 
 #### func (Consumer) OnUpdate
 
@@ -209,7 +231,7 @@ Handle processes one received frame.
 func (c *Consumer) OnUpdate(fn func(cSDU []byte, s DataStatus))
 ```
 
-OnUpdate registers a function called with the accepted C\_SDUs and their DataStatus, one call at a time and in the order of the frames, on a delivery goroutine of the consumer that the receiving goroutine (which serves every consumer of a Dispatcher) never waits for. When frames arrive faster than fn returns, it gets the newest C\_SDU and the ones it missed are counted (ConsumerStats.Overrun). It is called without the consumer's lock, with a copy that is valid until it returns: it may call the consumer's other methods, and it must not retain the slice. One that panics or ends its goroutine (runtime.Goexit) is counted (ConsumerStats.Failed) and the next C\_SDU is delivered.
+OnUpdate registers a function called with the accepted C\_SDUs and their DataStatus, one call at a time and in the order of the frames, on a delivery goroutine of the consumer that the receiving goroutine (which serves every consumer of a Dispatcher) never waits for. When frames arrive faster than fn returns, it gets the newest C\_SDU and the ones it missed are counted (ConsumerStats.Overrun). It is called without the consumer's lock, with a copy that is valid until it returns: it may call the consumer's other methods, Close included, and it must not retain the slice. One that panics or ends its goroutine (runtime.Goexit) is counted (ConsumerStats.Failed) and the next C\_SDU is delivered. The delivery goroutine starts with the first C\_SDU and runs until Close, which a consumer with fn set needs; it is woken without allocation, so Handle allocates nothing with fn set either.
 
 #### func (Consumer) Read
 
@@ -217,7 +239,7 @@ OnUpdate registers a function called with the accepted C\_SDUs and their DataSta
 func (c *Consumer) Read(fn func(cSDU []byte, s DataStatus)) (ok bool)
 ```
 
-Read calls fn with the newest C\_SDU and DataStatus under the consumer's lock. ok is false until the first qualifying frame arrived.
+Read calls fn with a copy of the newest C\_SDU and its DataStatus on the caller's goroutine. ok is false until the first qualifying frame arrived. fn runs without the consumer's lock, so a slow or blocking fn delays neither Handle nor Check of this or any other consumer; it must not retain the slice. fn may call the consumer's methods, Read included; a panic or runtime.Goexit in fn leaves no lock held and goes on in the caller. Read does not allocate, except for a Read made while another one's fn runs, which copies into a buffer of its own.
 
 #### func (Consumer) SetSource
 
@@ -542,12 +564,15 @@ type Provider struct {
 	// filling when the call ended; the send goroutine likewise takes
 	// sendBuf and sendCtx (all guarded by wmu).
 
+	// umu serializes Update: ubuf is its private copy of the C_SDU, on
+	// which the caller's function runs. Tick never takes umu.
+
 	// running counts the Fill and Send calls running.
 
 }
 ```
 
-Provider sends the cyclic frames of one IOCR. The application updates the C\_SDU with Update; the scheduler calls Tick once per cycle. Tick encodes into a preallocated buffer, does not allocate and never calls application code: Fill and Send run on goroutines of the provider, which Close ends.
+Provider sends the cyclic frames of one IOCR. The application updates the C\_SDU with Update or SetData; the scheduler calls Tick once per cycle. Tick encodes into a preallocated buffer, does not allocate and never calls application code: Fill and Send run on goroutines of the provider, which Close ends, and the function given to Update runs on the caller's goroutine without any lock Tick takes.
 
 #### func NewProvider
 
@@ -581,6 +606,14 @@ func (p *Provider) FrameID() uint16
 
 FrameID returns the FrameID the provider sends.
 
+#### func (Provider) SetData
+
+```go
+func (p *Provider) SetData(cSDU []byte) int
+```
+
+SetData copies cSDU into the C\_SDU for the frames to come and returns the number of octets copied (the shorter of the two lengths; octets beyond them are unchanged). It calls no application code, holds the provider's lock only for the copy, does not allocate and may be called from any goroutine, Fill and the function of an Update included.
+
 #### func (Provider) SetDataStatus
 
 ```go
@@ -611,7 +644,7 @@ Stats returns a snapshot of the counters.
 func (p *Provider) Tick(ctx context.Context)
 ```
 
-Tick sends one frame: it starts a Fill for the next one and hands this one to Send, without waiting for either. After Close it does nothing.
+Tick sends one frame: it starts a Fill for the next one and hands this one to Send, without waiting for either. After Close it does nothing. The scheduler calls it; it takes the provider's lock only to copy the C\_SDU and never waits for application code (Fill, Send or the function of an Update). It does not allocate.
 
 #### func (Provider) Update
 
@@ -619,7 +652,7 @@ Tick sends one frame: it starts a Fill for the next one and hands this one to Se
 func (p *Provider) Update(fn func(cSDU []byte))
 ```
 
-Update calls fn with the C\_SDU under the provider's lock; fn may change it in place and must not retain it.
+Update calls fn with a copy of the C\_SDU on the caller's goroutine; what fn leaves in the slice becomes the C\_SDU when it returns. fn must not retain the slice. It runs without the lock Tick takes, so a slow or blocking fn delays no frame of this or any other provider: the frames carry the C\_SDU as it was until fn returns. Updates are serialized with each other (one read-modify-write at a time), not with SetData or Fill: a SetData or a Fill result taken while fn runs is replaced by what fn returns. fn may call the provider's other methods except Update, which waits for fn. When fn panics or ends its goroutine (runtime.Goexit), the C\_SDU is unchanged, no lock stays held, and the panic goes on in the caller. Update does not allocate.
 
 ### type ProviderConfig
 

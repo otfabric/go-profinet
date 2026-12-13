@@ -91,7 +91,9 @@ func TestFillFailuresChangeNothing(t *testing.T) {
 			g := newGatedFill("")
 			timeout := time.Duration(0)
 			if how == "late" {
-				timeout = time.Millisecond
+				// Long enough that the next Fill, which returns at once,
+				// is in time also on a loaded machine with -race.
+				timeout = 50 * time.Millisecond
 			}
 			p := NewProvider(ProviderConfig{FrameID: 0xC001, DataLength: MinDataLength, Dst: macB, Src: macA, CounterStep: 1, Send: c.send,
 				FillTimeout: timeout,
@@ -118,7 +120,7 @@ func TestFillFailuresChangeNothing(t *testing.T) {
 			p.Tick(ctx)
 			if how == "late" {
 				<-g.entered
-				time.Sleep(2 * time.Millisecond) // past FillTimeout
+				time.Sleep(timeout + 10*time.Millisecond) // past FillTimeout
 				close(g.release)
 			}
 			settle(t, p)
