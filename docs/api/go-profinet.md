@@ -175,7 +175,7 @@ type Logger interface {
 
 Logger is the logging interface accepted by controllers, devices and the protocol engines. Implement it to integrate any logging library.
 
-Logging is silent by default. A controller and a device call the Logger on a goroutine of their own, through a bounded queue: an entry that does not fit is dropped and the count is logged before the next entry (OBSERVABILITY.md). Components used on their own call it on the protocol path, so there its methods must not block.
+Logging is silent by default. A controller and a device call the Logger on a goroutine of their own, through a bounded queue: an entry that does not fit is dropped and the count is logged before the next entry (OBSERVABILITY.md). Components used on their own (rpc, dcp, lldp, mrp, snmp, the bridge) do the same with a queue of their own. A Logger with a method Enabled(context.Context, slog.Level) bool, or DebugEnabled() bool for Debug only, has the entries of the levels it does not take skipped before they are built (NewSlogLogger's has both).
 
 #### func NewSlogLogger
 
