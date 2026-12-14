@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/otfabric/go-profinet/pnio"
 	"github.com/otfabric/go-profinet/rpc"
 	"github.com/otfabric/go-profinet/rt"
 )
@@ -106,10 +105,14 @@ func TestLoggerBlockedAtExpiryOtherARRuns(t *testing.T) {
 	r1, r2 := p1.ioCAR(), p2.ioCAR()
 	r1.AR.ARUUID = u1
 	r2.AR.StationName = "plc-b"
-	// Outputs every 8 ms, data hold time 24 ms.
-	for _, r := range []*pnio.ConnectRequest{r1, r2} {
-		r.IOCRs[1].ReductionRatio, r.IOCRs[1].DataHoldFactor = 8, 3
-	}
+	// Outputs every 8 ms. The first AR's data hold time is 24 ms, so that
+	// it expires as soon as its outputs stop. The second's is 1 s: a
+	// scheduling pause of the test's sender (31-61 ms seen on a loaded
+	// macOS host) must not expire the AR that has to keep running; a
+	// dispatcher held by the Logger still fails exchanging, which wants
+	// 10 frames in 300 ms.
+	r1.IOCRs[1].ReductionRatio, r1.IOCRs[1].DataHoldFactor = 8, 3
+	r2.IOCRs[1].ReductionRatio, r2.IOCRs[1].DataHoldFactor = 8, 125
 	p1.establish(r1)
 	prov1, a1 := outputs(d, p1, r1.AR.ARUUID)
 	stop1 := ticking(t, prov1)
@@ -153,7 +156,9 @@ func TestSRWithABlockedLogger(t *testing.T) {
 	p2.establish(s2)
 	r3 := p3.ioCAR()
 	r3.AR.StationName = "plc-c"
-	r3.IOCRs[1].ReductionRatio, r3.IOCRs[1].DataHoldFactor = 8, 3
+	// Data hold time 1 s: this AR has to keep running (see
+	// TestLoggerBlockedAtExpiryOtherARRuns).
+	r3.IOCRs[1].ReductionRatio, r3.IOCRs[1].DataHoldFactor = 8, 125
 	p3.establish(r3)
 	prov3, a3 := outputs(d, p3, r3.AR.ARUUID)
 	ticking(t, prov3)

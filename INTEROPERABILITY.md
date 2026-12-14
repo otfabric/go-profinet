@@ -130,11 +130,11 @@ either cannot decode, or that tshark warns about, fails the test unless it
 is an attributed deviation of the peer.
 
 The Interop workflow builds the images of the profinet-interop release
-`INTEROP_REF` names (v0.20.3, pnio-rs v0.2.1). The counts below are the
-matrix published in profinet-interop v0.20.2 and v0.20.3: 48 test runs of go-profinet v0.34.0 (1cb1b9a)
-with the images of profinet-interop v0.20.1 (pnio-rs v0.2.0), Interop run
-49155680488 and Kernel MRP run 49155683584, generated 2026-12-13. They
-include pnio-rs v0.2.0's DCP Get, Set NameOfStation, Signal and
+`INTEROP_REF` names (v0.20.4). The counts below are the matrix published
+in profinet-interop v0.20.4: 48 test runs of go-profinet v0.34.1 (54eaa9c)
+with the images of profinet-interop v0.20.3 (pnio-rs v0.2.1), Interop run
+49230100233 and Kernel MRP run 49230104713, generated 2026-12-14. They
+include pnio-rs's DCP Get, Set NameOfStation, Signal and
 ResetToFactory (`TestPnioRsDCP`), its LLDP with the PNIO PortStatus and
 ChassisMAC TLVs (`TestPnioRsLLDP`), its PDPortDataReal (0x802A) and
 PDRealData (0xF841) (`TestPnioRsController`), and the first-output
@@ -144,11 +144,11 @@ campaign against p-net and pnio-rs.
 |------|---------|----------------|-----:|-----:|----:|---------------:|
 | rt-labs p-net | `ea5e554` | IO-Controller, DCP requester, LLDP agent | 83 | 0 | 1 | 1 |
 | p-net, profile-records variant (extended by OT Fabric, not independent) | `ea5e554` and `profile-records.sh` | IO-Controller | 16 | 0 | 0 | 0 |
-| pnio-rs | v0.2.0 | IO-Controller, DCP requester, LLDP agent | 32 | 0 | 2 | 0 |
+| pnio-rs | v0.2.1 | IO-Controller, DCP requester, LLDP agent | 32 | 0 | 2 | 0 |
 | profinet-py | 0.6.6 | IO-Device, DCP responder | 59 | 0 | 1 | 1 |
 | profinet-rs (a port of profinet-py, not independent of it) | `c9b6f15`, crate 0.6.0 | IO-Device, DCP responder | 34 | 0 | 0 | 1 |
 | pnio-dcp | 1.2.0 | DCP responder | 8 | 0 | 0 | 0 |
-| umrp | v4.0 | MRP manager, client and MRA | 32 | 0 | 0 | 1 |
+| umrp | v4.0 | MRP manager, client and MRA | 32 | 0 | 0 | 2 |
 | microchip-ung/mrp | `177717e` (since profinet-interop v0.9.1 with the fix `ee224a1`, microchip-ung/mrp#4) | MRP manager, client and MRA (kernel, micro-VM) | 31 | 0 | 1 | 0 |
 | Net-SNMP | 5.9.3 | SNMP agent of the IO-Device | 29 | 0 | 0 | 0 |
 | scapy | 2.8.0 | (decoder of every capture) | 25 | 0 | 0 | 7 |
@@ -156,11 +156,11 @@ campaign against p-net and pnio-rs.
 | tshark and scapy | | (decoders of our Hello, SNMP, UDP-RT, DHCP, APIData and profile-record frames) | 10 | 0 | 0 | 2 |
 
 The full matrix, feature by feature, with the evidence of each check, is
-[profinet-interop's MATRIX.md](https://github.com/otfabric/profinet-interop/blob/v0.20.2/docs/MATRIX.md)
-(48 test runs, 401 checks: 383 pass, 0 fail, 5 n/a, 13 deviations; the Interop workflow on amd64,
+[profinet-interop's MATRIX.md](https://github.com/otfabric/profinet-interop/blob/v0.20.4/docs/MATRIX.md)
+(48 test runs, 402 checks: 383 pass, 0 fail, 5 n/a, 14 deviations; the Interop workflow on amd64,
 the mrp rows from the Kernel MRP workflow's micro-VMs); the notes on each
 peer are in its
-[INTEROPERABILITY.md](https://github.com/otfabric/profinet-interop/blob/v0.20.2/docs/INTEROPERABILITY.md).
+[INTEROPERABILITY.md](https://github.com/otfabric/profinet-interop/blob/v0.20.4/docs/INTEROPERABILITY.md).
 The "n/a" are peer limits: pnio-rs has no diagnosis records,
 p-net and pnio-rs refuse PrmBegin in Data, profinet-py ignores the GSDML's
 UsedInSlots, and the kernel flushes its FDB where the mrp adapter cannot
