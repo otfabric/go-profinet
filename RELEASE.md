@@ -51,6 +51,15 @@ pnio-rs v0.2.1.
   the block header, as pnio-rs v0.2.1's changelog states), where any
   Connect error passed.
 
+- **`TestLoggerBlockedAtExpiryOtherARRuns` and `TestSRWithABlockedLogger`
+  failed about once in a hundred runs** (macOS CI on this release's pull
+  request; locally on a loaded host): the AR that has to keep running had
+  a 24 ms data hold time, and a 31–61 ms scheduling pause of the test's
+  own sender expired it. That AR now has a 1 s data hold time; the AR
+  that has to expire keeps 24 ms, and the check of the running AR (10
+  frames received and one sent within 300 ms) is unchanged. 400 runs of
+  both pass.
+
 ### Documentation
 
 - INTEROPERABILITY.md and docs/FEATURE-STATUS.md: the new pin, counts and
