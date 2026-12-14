@@ -92,8 +92,12 @@ func TestPnioRsController(t *testing.T) {
 		return ev["event"] == "ar-state" && strings.Contains(str(ev["state"]), "ControllerRelease")
 	}), "")
 	// Legacy startup with RT_CLASS_1 FrameIDs is outside pnio-rs's range.
+	// pnio-rs v0.2.1 rejects it with DB 81 02 09: ErrorCode1 IOCRBlockReq,
+	// ErrorCode2 9, the FrameID counted from the block header (pnio-rs
+	// CHANGELOG 0.2.1, which names IEC 61158-6-10:2023's checking rules;
+	// v0.2.0 answered DB 81 02 06, counted without the header).
 	lr := report(t, e.otf("ctrl-legacy", 2, 60*time.Second, "controller", "-station", "pnio-dut", "-model", "/gsdml-testdata/pnio-rs_sample-16real-32bool.xml", "-timeout", "6s"))
-	e.expect("pnio-rs rejects RT_CLASS_1 FrameIDs (0xC000..) with a Connect error, which the controller reports", lr["running"] != true && strings.Contains(str(lr["error"]), "connect"), "%v", lr["error"])
+	e.expect("pnio-rs rejects RT_CLASS_1 FrameIDs (0xC000..) with a Connect error, which the controller reports", lr["running"] != true && strings.Contains(str(lr["error"]), "connect: DB 81 02 09"), "%v", lr["error"])
 	e.oracles(stop())
 }
 

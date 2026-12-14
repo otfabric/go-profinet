@@ -130,8 +130,8 @@ either cannot decode, or that tshark warns about, fails the test unless it
 is an attributed deviation of the peer.
 
 The Interop workflow builds the images of the profinet-interop release
-`INTEROP_REF` names (v0.20.2). The counts below are the matrix published in
-profinet-interop v0.20.2: 48 test runs of go-profinet v0.34.0 (1cb1b9a)
+`INTEROP_REF` names (v0.20.3, pnio-rs v0.2.1). The counts below are the
+matrix published in profinet-interop v0.20.2 and v0.20.3: 48 test runs of go-profinet v0.34.0 (1cb1b9a)
 with the images of profinet-interop v0.20.1 (pnio-rs v0.2.0), Interop run
 49155680488 and Kernel MRP run 49155683584, generated 2026-12-13. They
 include pnio-rs v0.2.0's DCP Get, Set NameOfStation, Signal and
@@ -215,7 +215,9 @@ each other):
   frames to their sender**: p-net then lists itself as the neighbor of its
   port. go-profinet's LLDP agent now ignores frames of its own address.
 - **pnio-rs accepts only RT_CLASS_2 FrameIDs**: a controller must use the
-  advanced startup with it.
+  advanced startup with it. Since v0.2.1 it rejects an RT_CLASS_1 Connect
+  with `DB 81 02 09` (IOCRBlockReq, FrameID), which `TestPnioRsController`
+  checks; v0.2.0 answered `DB 81 02 06`.
 
 ## Recorded traffic of real equipment
 
