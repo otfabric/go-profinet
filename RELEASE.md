@@ -26,6 +26,42 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.34.2
+
+**Date:** 2026-12-14
+**Previous release:** v0.34.1
+
+## Summary
+
+No library change: the API and the behaviour are those of v0.34.1. This
+release records interop evidence against profinet-interop v0.20.4, with
+pnio-rs v0.2.1.
+
+## Changes
+
+### Tests
+
+- **profinet-interop v0.20.4** (`INTEROP_REF`, the Interop and Kernel MRP
+  workflows; was v0.20.2): pnio-rs v0.2.0 → v0.2.1 and the matrix
+  regenerated from go-profinet v0.34.1: 402 checks, 383 pass, 0 fail,
+  5 n/a, 14 peer deviations (umrp's timing-dependent MRA deviation was
+  seen again; v0.20.2's run did not see it).
+- **`TestPnioRsController`** checks pnio-rs's rejection of an RT_CLASS_1
+  Connect as exactly `DB 81 02 09` (IOCRBlockReq, FrameID counted from
+  the block header, as pnio-rs v0.2.1's changelog states), where any
+  Connect error passed.
+
+### Documentation
+
+- INTEROPERABILITY.md and docs/FEATURE-STATUS.md: the new pin, counts and
+  pnio-rs's rejection status; profinetctl v0.24.8 on go-profinet v0.34.1.
+
+### Breaking
+
+None.
+
+---
+
 ## v0.34.1
 
 **Date:** 2026-12-13

@@ -1,7 +1,7 @@
 # Support, feature and interop matrix
 
 What go-profinet supports, on what, how each feature is tested, and against
-what. Status: go-profinet v0.34.1 (2026-12-13; v0.34.0 with CI test fixes only); profinetctl v0.24.8 pins
+what. Status: go-profinet v0.34.2 (2026-12-14; v0.34.0's library with test and interop updates); profinetctl v0.24.8 pins
 go-profinet v0.34.1. Main pins
 profinet-interop v0.20.4 (contract 1.8, pnio-rs v0.2.1, tshark 4.4.19 and its `fields`, the
 profinet-py controller's records of any API and p-net's profile-records
@@ -55,7 +55,7 @@ certified, and no measured time is a real-time guarantee
 
 | go-profinet | Go | profinet-interop (contract) | profinetctl | Supported |
 |---|---|---|---|---|
-| **v0.34.1** | 1.26 or later (CI: 1.26–1.27) | v0.20.4 (1.8) | v0.24.8 | **yes** |
+| **v0.34.2** | 1.26 or later (CI: 1.26–1.27) | v0.20.4 (1.8) | v0.24.8 (on v0.34.1, the same library) | **yes** |
 | v0.24.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.22.0 | no: only the latest release is supported (SECURITY.md); v0.24.1 to v0.33.3 are in RELEASE.md |
 | v0.23.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.21.0 | no: v0.24.0 resolves configurations with configurable submodules (`gsdml.Configuration`) |
 | v0.22.1 | 1.26 or later (CI: 1.26–1.27) | v0.11.1 (1.4) | none | no: v0.23.0 refuses configurations that need configurable submodules |
