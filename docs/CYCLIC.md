@@ -22,6 +22,14 @@ the output CR), each followed by its IOPS, then the IOCS of the other
 direction; the device checks the offsets it receives (`rt.LayoutFromIOCR`).
 `controller.Device.AR()` and profinetctl's `iocr` show the layout.
 
+An application reads the newest data with `Input` and `Output`, or takes it as it
+arrives: `controller.DeviceConfig.OnInput` and `device.Config.OnOutput` are called
+when a frame brings data that differs from the last call's (a submodule's data or
+IOPS, the IOCS, or the frame's DataStatus), and for an AR's first frame, on the
+delivery goroutine of the AR's consumer (`rt.Consumer.OnUpdate`), one call at a
+time: frames that arrive during a call are taken together, the next call is for
+the newest.
+
 ## Timing parameters
 
 | Parameter | `controller.DeviceConfig` | Default | Meaning |

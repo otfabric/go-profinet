@@ -597,6 +597,18 @@ type DeviceConfig struct {
 	// only when its context ends: that state is notified once OnState
 	// returns.
 	OnState func(from, to State, err error)
+	// OnInput is called when a cyclic frame of the device brought input
+	// data that differs from the last it was called for (a submodule's
+	// data or IOPS, the IOCS of the outputs, or the frame's data status),
+	// and for the first frame of each AR, after Input and ConsumerStatus
+	// return the new values. It runs on the delivery goroutine of the AR's
+	// input consumer (rt.Consumer.OnUpdate), one call at a time, which the
+	// goroutine receiving the frames never waits for: frames that arrive
+	// while it runs are taken together, and the next call is for the
+	// newest (the others are counted as the consumer's Overrun). A call
+	// that panics is counted as the consumer's Failed. It may call any
+	// method of the Device. nil: none; the inputs are read with Input.
+	OnInput func()
 }
 ```
 
