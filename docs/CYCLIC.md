@@ -13,7 +13,7 @@ priority 6, and:
 | FrameID | 2 | identifies the IOCR: 0xC000–0xF7FF (RT_CLASS_1), 0x8000–0xBBFF (RT_CLASS_2) |
 | C_SDU | 40–1440 | the IO data objects, each followed by its IOPS, and the IOCS octets |
 | CycleCounter | 2 | advances by SendClockFactor × ReductionRatio per frame (units of 31.25 µs) |
-| DataStatus | 1 | primary, data valid, provider run, station OK (`rt.DataStatus`) |
+| DataStatus | 1 | primary, data valid, provider run (STOP while the controller's application is stopped: `controller.Device.SetRun(false)`), station OK (`rt.DataStatus`) |
 | TransferStatus | 1 | 0 |
 
 The controller lays out both IOCRs (`rt.ComputeLayout`): the data objects
