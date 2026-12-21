@@ -26,6 +26,23 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.35.0
+
+**Date:** 2026-12-21
+**Previous release:** v0.34.2
+
+## Summary
+
+Cyclic data as it arrives: `OnInput` and `OnOutput`.
+
+## Changes
+
+### Added
+
+- **`controller.DeviceConfig.OnInput` and `device.Config.OnOutput`**: called when a cyclic frame brings data that differs from the last call's (a submodule's data or IOPS, the IOCS, or the frame's DataStatus), and for the first frame of each AR, after `Input`/`ConsumerStatus` (controller) or `Output` (device) return the new values. They run on the delivery goroutine of the AR's consumer (`rt.Consumer.OnUpdate`), one call at a time, which the goroutine receiving frames never waits for; frames that arrive during a call are taken together and counted as the consumer's Overrun, a call that panics as its Failed. An application takes cyclic data as it arrives instead of polling. New fields only (`TestInputOutputEvents`).
+
+---
+
 ## v0.34.2
 
 **Date:** 2026-12-14
