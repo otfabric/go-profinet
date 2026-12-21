@@ -307,6 +307,9 @@ type Device struct {
 	// srPrimary is the IOCARSR's primary request, srAck the device's
 	// last redundancy acknowledge (sr.go).
 
+	// appStop: the application is in STOP (SetRun(false)): the output
+	// frames say so (ProviderState STOP) and every output's IOPS is bad.
+
 	// notified is the last state whose OnState callback has run (or was
 	// dropped): WaitState waits for it. seq numbers the transitions and
 	// notifiedSeq is that of notified. setMu orders the transitions and
@@ -461,6 +464,14 @@ func (d *Device) SetPrimary(primary bool) error
 ```
 
 SetPrimary makes the device's IOCARSR request to be primary or backup (experimental); it fails for a device without SystemRedundancy.
+
+#### func (Device) SetRun
+
+```go
+func (d *Device) SetRun(run bool)
+```
+
+SetRun sets the application's RUN (true, the default) or STOP. In STOP the output frames carry ProviderState STOP and every output's IOPS is bad, so the device applies its substitute values (as an IO controller's application stop does); the data and IOPS set by SetOutput are kept and sent again on RUN. It holds for the ARs that follow too.
 
 #### func (Device) State
 

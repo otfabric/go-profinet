@@ -90,6 +90,12 @@ type ARInfo struct {
 	// CloseReason is set once the AR is closed: the abort reason, or 0
 	// after a release.
 	CloseReason pnio.AbortReason
+	// OutputStatus is the DataStatus of the newest qualifying output frame
+	// of the controller (zero before the first, and for an IOSAR): its
+	// ProviderState (Running) is the controller's RUN or STOP, its
+	// StationProblemIndicator (StationProblem) a problem the controller
+	// reports.
+	OutputStatus rt.DataStatus
 	// RejectDCPSet is RejectDCPsetRequests of the Connect's ARProperties
 	// (pnio.ARPropRejectDCPSet, a PROFINET Security Class 1 capability): from
 	// the Connect until the AR ends, the device refuses every DCP Set
