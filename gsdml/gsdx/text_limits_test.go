@@ -3,10 +3,14 @@
 package gsdx
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"unsafe"
+
+	"github.com/otfabric/go-profinet"
 )
 
 // TestIssueTextBounded: an issue quotes at most maxIssueText octets of a
@@ -78,5 +82,33 @@ func TestResolvedTargetsShare(t *testing.T) {
 	}
 	if !hasIssue(p, "", "target not resolved") {
 		t.Error("no issue for a target that was not resolved")
+	}
+}
+
+// TestDefaultPackageLimits: Open without options applies the limits the
+// package documents, and a limit is the largest value it takes.
+func TestDefaultPackageLimits(t *testing.T) {
+	want := Options{MaxParts: DefaultMaxParts, MaxPartSize: DefaultMaxPartSize, MaxTotalSize: DefaultMaxTotalSize, MaxRatio: DefaultMaxRatio}
+	if got := (Options{}).withDefaults(); got != want {
+		t.Errorf("defaults %+v, want %+v", got, want)
+	}
+	const size = 1000
+	ents := minimal(ent{name: "big.bin", data: make([]byte, size), method: 1})
+	total := 0
+	for _, e := range ents {
+		total += len(e.data)
+	}
+	b := zipOf(t, ents...)
+	for name, tc := range map[string]struct{ at, over Options }{
+		"part":  {Options{MaxPartSize: size}, Options{MaxPartSize: size - 1}},
+		"total": {Options{MaxTotalSize: int64(total)}, Options{MaxTotalSize: int64(total) - 1}},
+		"parts": {Options{MaxParts: len(ents)}, Options{MaxParts: len(ents) - 1}},
+	} {
+		if _, err := Open(bytes.NewReader(b), int64(len(b)), tc.at); err != nil {
+			t.Errorf("%s at the limit: %v", name, err)
+		}
+		if _, err := Open(bytes.NewReader(b), int64(len(b)), tc.over); !errors.Is(err, profinet.ErrResourceExhausted) {
+			t.Errorf("%s over the limit: %v", name, err)
+		}
 	}
 }

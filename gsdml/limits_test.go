@@ -399,3 +399,16 @@ func TestResolveStopsEarly(t *testing.T) {
 		t.Errorf("Resolve allocated %d octets for 1300 slots, %d for 66", b, a)
 	}
 }
+
+// TestAllowedExponent: an AllowedValues takes an exponent of
+// maxAllowedExponent and refuses a larger one before computing it.
+func TestAllowedExponent(t *testing.T) {
+	for _, sign := range []string{"", "-"} {
+		if _, err := parseAllowedValues(fmt.Sprintf("1e%s%d", sign, maxAllowedExponent)); err != nil {
+			t.Errorf("at the limit: %v", err)
+		}
+		if _, err := parseAllowedValues(fmt.Sprintf("1e%s%d", sign, maxAllowedExponent+1)); !errors.Is(err, profinet.ErrUnsupported) {
+			t.Errorf("over the limit: %v", err)
+		}
+	}
+}
