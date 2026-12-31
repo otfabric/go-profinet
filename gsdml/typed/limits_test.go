@@ -242,3 +242,68 @@ func TestKeyTables(t *testing.T) {
 		}
 	}
 }
+
+// TestDecodeNumberLimit: the limit on the digits keeps its identity through
+// Decode.
+func TestDecodeNumberLimit(t *testing.T) {
+	n := &Node{Name: xml.Name{Local: "x"}}
+	_, err := parseLexical[Integer](strings.Repeat("1", maxDigits+1))
+	for _, err := range []error{valueError(n, err), attrError(n, xml.Attr{}, err)} {
+		if !errors.Is(err, profinet.ErrResourceExhausted) || !errors.Is(err, profinet.ErrMalformed) {
+			t.Errorf("%v", err)
+		}
+	}
+	if err := unknownElement(n, n); errors.Is(err, profinet.ErrResourceExhausted) || !errors.Is(err, profinet.ErrMalformed) {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestPrefixScopes: a declaration holds for its element and what is in it,
+// and gives the outer one back at the end tag.
+func TestPrefixScopes(t *testing.T) {
+	n := parsed(t, `<p:a xmlns:p="1" xmlns="d"><p:b xmlns:p="2" p:x=""><p:c/><e xmlns=""/></p:b><p:f p:x=""/><g/></p:a>`)
+	b := n.Children[0]
+	got := []string{n.Name.Space, b.Name.Space, b.Attrs[0].Name.Space, b.Children[0].Name.Space, b.Children[1].Name.Space,
+		n.Children[1].Name.Space, n.Children[1].Attrs[0].Name.Space, n.Children[2].Name.Space}
+	if s := strings.Join(got, ","); s != "1,2,2,2,,1,1,d" {
+		t.Errorf("namespaces %s", s)
+	}
+	for _, bad := range []string{`<a><b xmlns:p="1"/><p:c/></a>`, `<a><b xmlns:p="1"/><c p:x=""/></a>`} {
+		if _, err := ParseNode([]byte(bad)); !errors.Is(err, profinet.ErrMalformed) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+}
+
+// TestPrefixLookupDepth: resolving a prefix does not cost the depth of the
+// element.
+func TestPrefixLookupDepth(t *testing.T) {
+	doc := func(depth int) []byte {
+		var b strings.Builder
+		b.WriteString(`<a xmlns:p="u">`)
+		for i := range depth {
+			fmt.Fprintf(&b, `<b xmlns:q%d="u">`, i)
+		}
+		var e strings.Builder
+		e.WriteString("<c")
+		for i := range manyAttrs - 1 {
+			fmt.Fprintf(&e, ` p:a%d=""`, i)
+		}
+		b.WriteString(strings.Repeat(e.String()+"/>", 20000) + strings.Repeat("</b>", depth) + "</a>")
+		return []byte(b.String())
+	}
+	took := func(d []byte) time.Duration {
+		least := time.Hour
+		for range 3 {
+			start := time.Now()
+			if _, err := ParseNode(d); err != nil {
+				t.Fatal(err)
+			}
+			least = min(least, time.Since(start))
+		}
+		return least
+	}
+	if flat, deep := took(doc(1)), took(doc(MaxDepth-3)); deep > 4*flat {
+		t.Errorf("%s at depth %d, %s at the top", deep, MaxDepth-3, flat)
+	}
+}

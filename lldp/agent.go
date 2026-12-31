@@ -567,7 +567,11 @@ func (a *Agent) Neighbors() []Neighbor {
 }
 
 // Alias returns the AliasName derived from the neighbor heard from most
-// recently (Latest), or "" when there is none.
+// recently (Latest), or "" when there is none. A link has one peer: after
+// another device was plugged in, the one before it, whose lifetime has not
+// ended, does not count any more. Behind a switch that forwards LLDP the
+// neighbors take turns, and so does the alias. The choice is this
+// package's own.
 func (a *Agent) Alias() string {
 	n, ok := a.Latest()
 	if !ok {

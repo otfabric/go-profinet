@@ -5,6 +5,7 @@ package rpc
 import (
 	"context"
 	"net"
+	"net/netip"
 	"testing"
 	"time"
 )
@@ -37,7 +38,14 @@ func TestReplyDoesNotHoldTheReader(t *testing.T) {
 	ping.Type = TypePing
 	const pings = 3 * maxReplies
 	for i := range pings {
-		gone.sendPkt(s.LocalAddr(), ping, nil)
+		if i%2 == 0 {
+			gone.sendPkt(s.LocalAddr(), ping, nil)
+		} else {
+			// A request for an interface the server does not have.
+			h := reqHeader(NewRandomUUID(), 1)
+			h.Iface[0]++
+			gone.sendPkt(s.LocalAddr(), h, nil)
+		}
 		if i < maxReplies {
 			waitFor(t, "the reply", func() bool { return len(s.replies) == i+1 })
 		}
@@ -55,5 +63,25 @@ func TestReplyDoesNotHoldTheReader(t *testing.T) {
 	waitFor(t, "the replies to end", func() bool { return len(s.replies) == 0 })
 	if err := s.Close(); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestSourceHost: the addresses of an IPv6 /64 are one source.
+func TestSourceHost(t *testing.T) {
+	udp := func(s string) net.Addr { return net.UDPAddrFromAddrPort(netip.MustParseAddrPort(s)) }
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{
+		{"[2001:db8::1]:1", "[2001:db8::ffff:2]:2", true},
+		{"[2001:db8::1]:1", "[2001:db8:0:1::1]:1", false},
+		{"[fe80::1%1]:1", "[fe80::2%1]:1", true},
+		{"192.0.2.1:1", "192.0.2.1:2", true},
+		{"192.0.2.1:1", "192.0.2.2:1", false},
+		{"[::ffff:192.0.2.1]:1", "192.0.2.1:2", true},
+	} {
+		if got := sourceHost(udp(c.a)) == sourceHost(udp(c.b)); got != c.same {
+			t.Errorf("%s and %s: one source %v", c.a, c.b, got)
+		}
 	}
 }

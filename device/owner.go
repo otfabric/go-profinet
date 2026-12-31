@@ -76,6 +76,9 @@ func (d *Device) releaseOwnership(a *ar) {
 	var handed []handover
 	// The other AR of a set takes the submodules over silently.
 	heir := d.srOther(a)
+	// d.mu too: a port changes hands and starts for its new owner in one
+	// step, before that owner can write it.
+	d.mu.Lock()
 	d.imgMu.Lock()
 	if a.heir == nil && heir != nil {
 		a.heir = heir
@@ -110,11 +113,20 @@ func (d *Device) releaseOwnership(a *ar) {
 		}
 	}
 	d.imgMu.Unlock()
-	// A port starts for its new owner as at that owner's Connect.
+	// A port starts for its new owner as at that owner's Connect
+	// (resetPDev); the ARs of a system redundancy set do not reset.
+	var ports []uint16
 	for _, h := range handed {
-		if h.k.slot == 0 && d.portBySubslot(h.k.subslot) != nil {
-			d.resetPorts(h.a, []uint16{h.k.subslot})
+		if h.k.slot == 0 && h.a.typ == pnio.ARTypeIOCARSingle && d.portBySubslot(h.k.subslot) != nil {
+			ports = append(ports, h.k.subslot)
 		}
+	}
+	reset := d.resetPortsLocked(ports)
+	d.mu.Unlock()
+	if len(reset) > 0 {
+		d.log.Debugf("device: port checks and adjustments of %#x reset for their new owners", ports)
+		d.applyAdjust()
+		d.pokePDev()
 	}
 	for _, h := range handed {
 		d.log.Infof("device: submodule %d/%d released by AR %s to AR %s", h.k.slot, h.k.subslot, a.uuid, h.a.uuid)

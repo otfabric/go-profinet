@@ -163,8 +163,8 @@ func TestAnalyzeModelsLimit(t *testing.T) {
 	doc, _ := limitDoc{daps: 3, dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..100"/>`, modules: moduleXML("M", 5, `<ParameterRecordDataItem Index="1" Length="10"/>`, `<SubmoduleItemRef SubmoduleItemTarget="C" AllowedInSubslots="2"/>`)}.parse(t)
 	ap := doc.ProfileBody.ApplicationProcess
 	mi := ap.ModuleList.ModuleItems[0]
-	a := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{}}
-	a.held = maxAnalyzedOctets - 10
+	a := newAnalysis(doc)
+	a.held = maxAnalyzedOctets - 10 - recordHeld
 	if _, err := a.module(mi); err != nil {
 		t.Fatalf("a module that fits: %v", err)
 	}
@@ -174,8 +174,8 @@ func TestAnalyzeModelsLimit(t *testing.T) {
 	if m, dapErr, err := a.model("D1"); m != nil || dapErr != nil || !errors.Is(err, profinet.ErrResourceExhausted) {
 		t.Fatalf("the next model: %v %v", dapErr, err)
 	}
-	b := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{}}
-	b.held = maxAnalyzedOctets - 9
+	b := newAnalysis(doc)
+	b.held = maxAnalyzedOctets - 9 - recordHeld
 	m, err := b.module(mi)
 	if !errors.Is(err, profinet.ErrResourceExhausted) || m.octets != 0 || len(m.mod.Submodules) != 0 {
 		t.Fatalf("a module beyond the limit: %v, kept %+v", err, m)
@@ -409,6 +409,186 @@ func TestAllowedExponent(t *testing.T) {
 		}
 		if _, err := parseAllowedValues(fmt.Sprintf("1e%s%d", sign, maxAllowedExponent+1)); !errors.Is(err, profinet.ErrUnsupported) {
 			t.Errorf("over the limit: %v", err)
+		}
+	}
+}
+
+func zeroRecords(n int) string {
+	return strings.Repeat(`<ParameterRecordDataItem Index="1" Length="0"/>`, n)
+}
+
+// TestAnalyzeModelsRepeatedDAP: device access points that repeat an ID, or
+// have none, are one model to ToModel, which is converted and held once; a
+// record of no octets counts too.
+func TestAnalyzeModelsRepeatedDAP(t *testing.T) {
+	const n = 1000
+	doc, _ := limitDoc{}.parse(t)
+	dl := doc.ProfileBody.ApplicationProcess.DeviceAccessPointList
+	first := dl.DeviceAccessPointItems[0]
+	recs := make([]*ParameterRecordDataItem, n)
+	for i := range recs {
+		recs[i] = &ParameterRecordDataItem{Index: "1", Length: "0"}
+	}
+	first.VirtualSubmoduleList.VirtualSubmoduleItems[0].RecordDataList = &RecordDataList{ParameterRecordDataItems: recs}
+	for i := range n {
+		dl.DeviceAccessPointItems = append(dl.DeviceAccessPointItems, &DeviceAccessPointItem{ID: []string{"", first.ID}[i%2]})
+	}
+	var reps []ModelReport
+	if got := held(t, func() []ModelReport { reps = must[[]ModelReport](t)(AnalyzeModels(doc)); return reps }); got > 5<<20 {
+		t.Errorf("%d octets held", got)
+	}
+	want := must[*model.Device](t)(ToModel(doc, ""))
+	for i, r := range reps {
+		if r.Outcome != OutcomeConverted || len(r.Model.DAP.Submodules[0].Records) != len(want.DAP.Submodules[0].Records) {
+			t.Fatalf("report %d: %s %s", i, r.Outcome, r.Error)
+		}
+	}
+	if got := heldBy(want.DAP.Submodules); got != n*recordHeld {
+		t.Errorf("%d records of no octets count for %d", n, got)
+	}
+}
+
+// TestModuleIndexOnce: the modules are indexed once for all device access
+// points.
+func TestModuleIndexOnce(t *testing.T) {
+	doc, _ := limitDoc{daps: 50, dapRefs: `<ModuleItemRef ModuleItemTarget="M" AllowedInSlots="1..100"/>`, modules: moduleXML("M", 5, "", "")}.parse(t)
+	made := 0
+	afterModuleIndex = func() { made++ }
+	defer func() { afterModuleIndex = nil }()
+	must[[]ModelReport](t)(AnalyzeModels(doc))
+	if made != 1 {
+		t.Errorf("%d indexes for 50 device access points", made)
+	}
+}
+
+// TestPlanPluggedRecords: a plan of more records than a model may have
+// plugged is refused before its writes are made.
+func TestPlanPluggedRecords(t *testing.T) {
+	for _, slots := range []int{65, 66} {
+		doc, _ := limitDoc{dapRefs: fmt.Sprintf(`<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..%d"/>`, slots), modules: moduleXML("M", 5, zeroRecords(1000), "")}.parse(t)
+		m := must[*model.Device](t)(ToModel(doc, ""))
+		p, err := PlanParameters(doc, m, PlanOptions{Defaults: true})
+		if slots == 65 && (err != nil || len(p.Writes) != 65000) || slots == 66 && (!errors.Is(err, profinet.ErrInvalidConfig) || len(p.Writes) != 0) {
+			t.Errorf("%d slots of 1000 records: %v", slots, err)
+		}
+	}
+}
+
+// TestResolveFailsOnce: a module whose default configuration does not
+// resolve is worked out once, whatever number of references name it, and
+// refused before its submodules are made.
+func TestResolveFailsOnce(t *testing.T) {
+	var subs strings.Builder
+	for i := range 4 {
+		fmt.Fprintf(&subs, `<SubmoduleItemRef SubmoduleItemTarget="C" UsedInSubslots="%d..%d"/>`, 2+i*4096, 1+(i+1)*4096)
+	}
+	cfg := func(refs int) *Configuration {
+		doc, _ := limitDoc{dapRefs: strings.Repeat(`<ModuleItemRef ModuleItemTarget="M" AllowedInSlots="1..9"/>`, refs), modules: moduleXML("M", 5, "", subs.String()),
+			submodules: `<SubmoduleItem ID="C" SubmoduleIdentNumber="0x7"/>`}.parse(t)
+		return must[*Configuration](t)(NewConfiguration(doc, ""))
+	}
+	one, many := cfg(1), cfg(200)
+	if m := must[*model.Device](t)(many.Resolve()); len(m.Catalog) != 0 {
+		t.Fatalf("%d modules in the catalog", len(m.Catalog))
+	}
+	a := allocated(func() { _, _ = one.Resolve() })
+	b := allocated(func() { _, _ = many.Resolve() })
+	if b > 2*a+1<<16 {
+		t.Errorf("Resolve allocated %d octets for 200 references, %d for one", b, a)
+	}
+}
+
+// badValues is a record of fields that name a ValueItem of values no field
+// can hold.
+func badValues(typ DataType, fields int, contents ...string) *ParameterRecord {
+	vs := make([]ParameterValue, len(contents))
+	for i, c := range contents {
+		vs[i].Content = c
+	}
+	r := &ParameterRecord{Index: 1, Length: uint16(fields)}
+	for i := range fields {
+		f := ParameterField{Name: "F", DataType: typ, Length: 1, ByteOffset: uint32(i), ValueItem: "V", Values: vs}
+		if typ == DataTypeBit {
+			f.Length, f.BitLength, f.BitOffset = 0, 1, uint8(i%8)
+		}
+		r.Fields = append(r.Fields, f)
+	}
+	return r
+}
+
+// TestBadValueText: a malformed value of any length is cut in the issues.
+func TestBadValueText(t *testing.T) {
+	for _, typ := range []DataType{DataTypeOctetString, DataTypeVisibleString} {
+		all := badValues(typ, 100, strings.Repeat("z", 1<<16)).Check()
+		if len(all) < 100 {
+			t.Fatalf("%s: %d issues", typ, len(all))
+		}
+		for _, is := range all {
+			if len(is.Message) > 1024 {
+				t.Fatalf("%s: a message of %d octets", typ, len(is.Message))
+			}
+		}
+	}
+	rec := func(attrs, inner string) *Document {
+		doc, _ := limitDoc{dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1"/>`, modules: moduleXML("M", 5, `<ParameterRecordDataItem `+attrs+`>`+inner+`</ParameterRecordDataItem>`, "")}.parse(t)
+		return doc
+	}
+	long := strings.Repeat("z", 1<<16)
+	for name, doc := range map[string]*Document{
+		"Const data":   rec(`Index="1" Length="4"`, `<Const Data="`+long+`"/>`),
+		"record index": rec(`Index="`+long+`" Length="4"`, ""),
+		"length":       rec(`Index="1" Length="`+long+`"`, ""),
+		"data type":    rec(`Index="1" Length="4"`, `<Ref DataType="`+long+`" ByteOffset="0" DefaultValue="0"/>`),
+		"byte offset":  rec(`Index="1" Length="4"`, `<Ref DataType="Unsigned8" ByteOffset="`+long+`" DefaultValue="0"/>`),
+	} {
+		if _, err := ToModel(doc, ""); err == nil || len(err.Error()) > 1024 {
+			t.Errorf("%s: an error of %d octets", name, len(fmt.Sprint(err)))
+		}
+	}
+}
+
+// TestBadValuesListedOnce: the values of a ValueItem that a kind of field
+// cannot hold are written out for the first such field; the others say how
+// many there are.
+func TestBadValuesListedOnce(t *testing.T) {
+	contents := make([]string, 100)
+	for i := range contents {
+		contents[i] = "2"
+	}
+	r := badValues(DataTypeBit, 50, contents...)
+	for i := range r.Fields {
+		r.Fields[i].Default, r.Fields[i].ValueItem = "0", "V"
+	}
+	var bad, short []Issue
+	for _, i := range r.Check() {
+		if i.Rule != RuleParameterAllowedValues {
+			continue
+		}
+		if strings.Contains(i.Message, `100 values of ValueItem "V"`) {
+			short = append(short, i)
+		} else {
+			bad = append(bad, i)
+		}
+	}
+	if len(bad) != 100 || len(short) != 49 {
+		t.Fatalf("%d values listed and %d fields that refer to them", len(bad), len(short))
+	}
+	// A message is that of every field of the kind: it names no place.
+	if m := bad[0].Message; strings.Contains(m, "0.0") || !strings.Contains(m, "1 bits") {
+		t.Errorf("message %q", m)
+	}
+}
+
+// TestValueCost: a long value counts for its length.
+func TestValueCost(t *testing.T) {
+	r := badValues(DataTypeVisibleString, 1, strings.Repeat("z", 64*1000))
+	s := newValueSets()
+	for n := 1; n <= 3; n++ {
+		r.Fields[0].Length = n
+		r.Length = uint16(n)
+		r.check(s)
+		if used := maxValueChecks - s.left; used != n*1001 {
+			t.Fatalf("%d kinds of field: %d", n, used)
 		}
 	}
 }

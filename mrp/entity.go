@@ -609,6 +609,11 @@ func (e *Entity) swap() {
 // (testNow) only sends.
 func (e *Entity) testTick(interval bool) {
 	e.mu.Lock()
+	if e.acting != RoleManager {
+		// A client since run asked for the role.
+		e.mu.Unlock()
+		return
+	}
 	var notify []func()
 	if interval && e.up[0] && e.up[1] {
 		e.misses++

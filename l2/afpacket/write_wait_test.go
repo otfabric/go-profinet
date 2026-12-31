@@ -17,6 +17,17 @@ import (
 	"github.com/otfabric/go-profinet/ethernet"
 )
 
+// skip skips a test whose interfaces are not there, or fails it when
+// PROFINET_L2_REQUIRE is set: CI sets the interfaces up, and a test skipped
+// there would go unnoticed.
+func skip(t *testing.T, why string) {
+	t.Helper()
+	if os.Getenv("PROFINET_L2_REQUIRE") != "" {
+		t.Fatal(why)
+	}
+	t.Skip(why)
+}
+
 // TestWriteWaitsWithinItsContext: an interface that takes no frames holds
 // a writer no longer than its context and maxWriteWait, and later writers
 // not at all until it takes frames again.
@@ -43,7 +54,11 @@ func TestWriteWaitsWithinItsContext(t *testing.T) {
 	if d, err := write(ctx); !errors.Is(err, context.Canceled) || d >= maxWriteWait {
 		t.Errorf("a cancelled write: %v after %s", err, d)
 	}
-	// The interface is known to be stalled: nobody waits for it.
+	// The wait of that writer says nothing about the interface: the next
+	// one has its own, and only then is it known to be stalled.
+	if d, err := write(context.Background()); !errors.Is(err, profinet.ErrTimeout) || d < maxWriteWait {
+		t.Errorf("a write after a cancelled one: %v after %s", err, d)
+	}
 	for range 100 {
 		if d, err := write(context.Background()); !errors.Is(err, profinet.ErrTimeout) || d >= maxWriteWait {
 			t.Fatalf("a write to a stalled interface: %v after %s", err, d)
@@ -82,7 +97,7 @@ func TestOpenReceivesFromItsInterface(t *testing.T) {
 	c, d := os.Getenv("PROFINET_L2_IFACE_C"), os.Getenv("PROFINET_L2_IFACE_D")
 	a, _ := pair(t)
 	if c == "" || d == "" {
-		t.Skip("real Layer 2 test: set PROFINET_L2_IFACE_C and PROFINET_L2_IFACE_D (see scripts/l2-test.sh)")
+		skip(t, "real Layer 2 test: set PROFINET_L2_IFACE_C and PROFINET_L2_IFACE_D (see scripts/l2-test.sh)")
 	}
 	other, err := Open(d, Options{})
 	if err != nil {

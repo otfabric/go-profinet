@@ -98,6 +98,7 @@ type ParameterField struct {
 	// permitted values; with neither, the DataType alone limits the value
 	// (Siemens, GSDML Getting Started V1.10, 02/2024, section 15.2;
 	// Table D.31 of ISO 15745-4:2003/Amd 1:2006, Annex D).
+	// Fields that name one ValueItem share them: copy what is to be changed.
 	Values []ParameterValue `json:"values,omitempty"`
 	// Encodable reports whether Set can write the field: false for a
 	// DataType without a verified encoding (the _S, composite, time and
@@ -152,7 +153,7 @@ func (c *conv) submoduleParameters(dapID string, moduleIdent, submoduleIdent uin
 		}
 	}
 	if dap == nil {
-		return nil, nil, fmt.Errorf("gsdml: device access point %q: %w", dapID, profinet.ErrNotFound)
+		return nil, nil, fmt.Errorf("gsdml: device access point %q: %w", clip(dapID), profinet.ErrNotFound)
 	}
 	var subs *VirtualSubmoduleList
 	var us *UseableSubmodules
@@ -778,17 +779,26 @@ func (r *ParameterRecord) check(sets *valueSets) []Issue {
 		}
 		values, ok := sets.of(f, ref, scratch)
 		if !ok {
-			add(i, SeverityUnvalidated, RuleParameterAllowedValues, "field %q: the values of its ValueItem are not compared: more than %d in the file", clip(f.Name), maxValueChecks)
+			add(i, SeverityUnvalidated, RuleParameterAllowedValues, "field %q: the values of its ValueItem are not compared: Check compares %d, a long value counting for several", clip(f.Name), maxValueChecks)
 			continue
 		}
 		if f.AllowedValues == "" && len(f.Values) > 0 && !values.assigned(f, f.Default) {
 			add(i, SeverityWarning, RuleParameterDefault, "DefaultValue %q of field %q is not one of the values of its ValueItem", clip(f.Default), clip(f.Name))
 		}
 		if aerr == nil {
-			for _, msg := range values.bad {
-				add(i, SeverityError, RuleParameterAllowedValues, "field %q: %s", clip(f.Name), msg)
+			if values.listed && len(values.bad) > 1 {
+				// Listed for the first field of the kind; written out for
+				// each, one ValueItem would cost its length for every
+				// field that names it.
+				add(i, SeverityError, RuleParameterAllowedValues, "field %q: %d values of ValueItem %q are no values of the field, as those of the first field of this type that names it; one is: %s",
+					clip(f.Name), len(values.bad)+values.more, clip(f.ValueItem), values.bad[0])
+			} else {
+				for _, msg := range values.bad {
+					add(i, SeverityError, RuleParameterAllowedValues, "field %q: %s", clip(f.Name), msg)
+				}
+				more += values.more
+				values.listed = true
 			}
-			more += values.more
 			if len(f.Values) > 0 && f.AllowedValues != "" && !isStringType(f.DataType) && !values.subset(f, ranges) {
 				// AllowedValues must be a subset of the values of the
 				// ValueItem (Table D.31).

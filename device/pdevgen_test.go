@@ -92,7 +92,7 @@ func TestPDevStaleEvalAfterConnectReset(t *testing.T) {
 	eventually(t, 5*time.Second, "evaluator idle", func() bool {
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		return len(d.pdPoke) == 0
+		return len(d.pdPoke[port]) == 0
 	})
 	time.Sleep(100 * time.Millisecond)
 	noMismatchState(t, d, "after the evaluation")

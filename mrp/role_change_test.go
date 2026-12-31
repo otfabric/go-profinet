@@ -33,6 +33,13 @@ func TestFrameAfterRoleChange(t *testing.T) {
 	if e.ringOpen || e.transitions != 0 || e.addTest || len(e.testNow) != 0 {
 		t.Errorf("LinkChange at a client: ring open %v, transitions %d, ADD_TEST %v, %d tests", e.ringOpen, e.transitions, e.addTest, len(e.testNow))
 	}
+	// Nor does a test interval that run began as a manager.
+	e.misses = e.cfg.Profile.TestMax
+	e.blocked[1] = true
+	e.testTick(true)
+	if e.ringOpen || !e.blocked[1] || e.state != StatePTIdle || e.testsSent.Load() != 0 {
+		t.Errorf("test interval at a client: ring open %v, blocked %v, state %v, %d tests", e.ringOpen, e.blocked, e.state, e.testsSent.Load())
+	}
 	// A manager by now: another's test says nothing about its ring.
 	e = newEntity(RoleManager)
 	e.up[1] = false

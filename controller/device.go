@@ -1335,7 +1335,21 @@ func (d *Device) alarmData(a *arState, high bool, b []byte) {
 	if high {
 		ep = a.alarmHigh
 	}
-	if err := ep.Send(d.c.ctx, ack.Append(nil)); err != nil {
+	// An acknowledgement that found no room at the port goes again, as often
+	// and as far apart as a retransmission.
+	err = ep.Send(d.c.ctx, ack.Append(nil))
+	for try := 0; try < int(d.cfg.RTARetries) && errors.Is(err, profinet.ErrResourceExhausted); try++ {
+		select {
+		case <-a.dead:
+			return
+		case <-d.c.ctx.Done():
+			return
+		case <-time.After(time.Duration(d.cfg.RTATimeoutFactor) * 100 * time.Millisecond):
+		}
+		err = ep.Send(d.c.ctx, ack.Append(nil))
+	}
+	if err != nil {
+		d.c.log.Debugf("controller: %s: alarm ack: %v", d.cfg.StationName, err)
 		if errors.Is(err, profinet.ErrTimeout) {
 			a.fail(fmt.Errorf("controller: %s: alarm ack: %w", d.cfg.StationName, err))
 		}

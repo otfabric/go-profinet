@@ -25,10 +25,33 @@ type valueSets struct {
 	sets map[valueSetKey]*valueSet
 	held int
 	left int
+	// costs are what the lists of values count for (cost).
+	costs map[valueListKey]int
 }
 
 func newValueSets() *valueSets {
-	return &valueSets{sets: map[valueSetKey]*valueSet{}, left: maxValueChecks}
+	return &valueSets{sets: map[valueSetKey]*valueSet{}, left: maxValueChecks, costs: map[valueListKey]int{}}
+}
+
+// valueListKey is a list of values.
+type valueListKey struct {
+	first *ParameterValue
+	n     int
+}
+
+// cost is what the values of a list count for: one each, and one more for
+// every 64 octets of a long one, which are read and copied for each kind of
+// field. It is worked out once for a list.
+func (v *valueSets) cost(values []ParameterValue) int {
+	k := valueListKey{&values[0], len(values)}
+	n, ok := v.costs[k]
+	if !ok {
+		for i := range values {
+			n += 1 + len(values[i].Content)/64
+		}
+		v.costs[k] = n
+	}
+	return n
 }
 
 // valueSetKey is a list of values and what decides whether a field can
@@ -55,6 +78,8 @@ type valueSet struct {
 	// maxRecordIssues; more counts the others.
 	bad  []string
 	more int
+	// listed is set once bad was reported for a field.
+	listed bool
 }
 
 type intRange struct{ lo, hi *big.Int }
@@ -72,13 +97,14 @@ func (v *valueSets) of(f *ParameterField, ref *Ref, scratch []byte) (s *valueSet
 	if s := v.sets[k]; s != nil {
 		return s, true
 	}
-	if len(f.Values) > v.left {
+	cost := v.cost(f.Values)
+	if cost > v.left {
 		return nil, false
 	}
-	v.left -= len(f.Values)
-	if v.held += len(f.Values); v.held > maxHeldValues {
+	v.left -= cost
+	if v.held += cost; v.held > maxHeldValues {
 		clear(v.sets)
-		v.held = len(f.Values)
+		v.held = cost
 	}
 	s = newValueSet(f, ref, scratch)
 	v.sets[k] = s
@@ -97,7 +123,7 @@ func newValueSet(f *ParameterField, ref *Ref, scratch []byte) *valueSet {
 		err := putRef(scratch, ref, a.Content, "ValueItem value")
 		if err != nil {
 			if len(s.bad) < maxRecordIssues {
-				s.bad = append(s.bad, fmt.Sprintf("ValueItem value %q is no value of the field: %v", clip(a.Content), err))
+				s.bad = append(s.bad, fmt.Sprintf("ValueItem value %q is no value of the field: %s", clip(a.Content), valueProblem(f, err)))
 			} else {
 				s.more++
 			}
@@ -128,6 +154,21 @@ func newValueSet(f *ParameterField, ref *Ref, scratch []byte) *valueSet {
 		s.runs = append(s.runs, intRange{n, n})
 	}
 	return s
+}
+
+// valueProblem is why a field cannot hold a value, without the place of the
+// field: the message is that of every field of the kind.
+func valueProblem(f *ParameterField, err error) string {
+	switch f.DataType {
+	case DataTypeBit, DataTypeBitArea:
+		return fmt.Sprintf("not an unsigned number of %d bits", f.BitLength)
+	case DataTypeVisibleString, DataTypeUTF8String:
+		return fmt.Sprintf("longer than the %d octets of the field", f.Length)
+	case DataTypeOctetString:
+		return fmt.Sprintf("not octets as 0x01,0x02, at most %d", f.Length)
+	default:
+		return err.Error()
+	}
 }
 
 // assigned reports whether a value is one of the set's: compared as

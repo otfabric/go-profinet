@@ -439,6 +439,9 @@ type Device struct {
 	// resetting is set while a DCP ResetToFactory runs: Connects are
 	// refused.
 
+	// setting counts the DCP Sets in progress (holdSet): Connects are
+	// refused.
+
 	// epoch counts the name changes and resets: a Connect that one
 	// overtook is refused, as the ARs there were are aborted.
 
@@ -449,7 +452,7 @@ type Device struct {
 	// diagOwed are the diagnosis alarms of a submodule that were not
 	// delivered (alarms.go, owedDiag).
 
-	// pdPoke wakes the PDev check evaluator.
+	// pdPoke wakes the check evaluator of each port (evalPDev).
 
 	// diagSem orders the diagnosis operations (AddDiagnosis,
 	// RemoveDiagnosis): each holds it from its change of the diagnoses to

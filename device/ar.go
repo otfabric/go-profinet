@@ -612,7 +612,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	}
 
 	d.mu.Lock()
-	if d.closed || d.resetting || d.epoch != epoch {
+	if !d.connectable(epoch) {
 		d.mu.Unlock()
 		return fail(pnio.Code1CMRPC, pnio.CMRPCStateConflict)
 	}
@@ -749,7 +749,9 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	if !iosar {
 		if !d.claimInput(a, in) {
 			// Another AR sends its inputs to this station with this
-			// FrameID: the station could not tell the two apart.
+			// FrameID: the station could not tell the two apart. The rule
+			// and the error (that of a bad FrameID, field 9) are
+			// go-profinet's own.
 			return fail(pnio.Code1IOCRBlock, 9)
 		}
 		defer func() {
@@ -798,8 +800,8 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		h(a, connectAbortable)
 	}
 	d.mu.Lock()
-	if d.closed || d.resetting || d.epoch != epoch {
-		// Close, a reset or a name change ran meanwhile and aborted the
+	if !d.connectable(epoch) {
+		// Close, a DCP Set or a reset ran meanwhile and aborted the
 		// ARs it found: this one ends here, with what it started.
 		d.mu.Unlock()
 		d.abort(a, pnio.AbortDeactivated, false)

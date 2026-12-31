@@ -485,12 +485,11 @@ func (d *Device) reportDiag(ctx context.Context, k key, owner *ar, notes []diagN
 			logx.Log(ctx, d.log, logx.Info, "device: undelivered diagnosis alarms dropped", "slot", k.slot, "subslot", k.subslot, "dropped", len(rest)-maxOwedDiag)
 			rest = rest[len(rest)-maxOwedDiag:]
 		}
-		if d.alarmOwner(k) != owner {
-			// A new owner reads the state; what it is owed itself stays.
-			return err
-		}
 		d.mu.Lock()
-		d.diagOwed[k] = owedDiag{ar: owner, notes: rest}
+		// A new owner reads the state; what it is owed itself stays.
+		if d.alarmOwner(k) == owner {
+			d.diagOwed[k] = owedDiag{ar: owner, notes: rest}
+		}
 		d.mu.Unlock()
 		return err
 	}

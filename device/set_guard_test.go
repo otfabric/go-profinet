@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"net/netip"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/otfabric/go-profinet"
+	"github.com/otfabric/go-profinet/alarm"
 	"github.com/otfabric/go-profinet/dcp"
 	"github.com/otfabric/go-profinet/ethernet"
 	"github.com/otfabric/go-profinet/l2"
@@ -18,6 +21,7 @@ import (
 	"github.com/otfabric/go-profinet/model"
 	"github.com/otfabric/go-profinet/mrp"
 	"github.com/otfabric/go-profinet/pnio"
+	"github.com/otfabric/go-profinet/rpc"
 	"github.com/otfabric/go-profinet/store"
 	"github.com/otfabric/go-profinet/vnet"
 )
@@ -28,79 +32,188 @@ func longName() string {
 	return strings.Repeat(label, 3) + strings.Repeat("a", 60)
 }
 
-// rejecting adds an AR whose controller forbids DCP Sets.
-func rejecting(d *Device) *ar {
-	a := &ar{typ: pnio.ARTypeIOCARSingle, rejectDCPSet: true, state: ARStateData}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.ars[a.uuid] = a
-	return a
+// TestNoConnectDuringASet: a Connect that comes while a Set is carried out
+// is refused, so no AR that forbids DCP Sets, or relies on the address,
+// finds it still at work; a Set such an AR forbids changes nothing.
+func TestNoConnectDuringASet(t *testing.T) {
+	st := &hookStore{Store: store.NewMemory()}
+	resets := 0
+	var during func()
+	run := func() {
+		if during != nil {
+			during()
+		}
+	}
+	n := newNet(t)
+	d, _ := n.device(resetHook{newRecHandler(), func() { resets++; run() }}, func(c *Config) {
+		apply := c.ApplyIP
+		c.Store = st
+		c.ApplyIP = func(s dcp.IPSuite, p bool) error {
+			run()
+			if s.IsZero() {
+				return nil // the peer still has to reach the device
+			}
+			return apply(s, p)
+		}
+		c.SetDHCP = func(dcp.DHCPParameter, bool) dcp.BlockError { run(); return dcp.BlockErrorNone }
+	})
+	if e := (station{d}).SetName("before", true); e != dcp.BlockErrorNone {
+		t.Fatal(e)
+	}
+	p := n.peer(d, "192.168.0.2", true)
+	request := func() *pnio.ConnectRequest {
+		r := p.ioCAR()
+		r.AR.Properties |= pnio.ARPropRejectDCPSet
+		return r
+	}
+	gateway := d.IP()
+	gateway.Gateway = netip.MustParseAddr("192.168.0.254")
+	option := dcp.DHCPParameter{Code: 12, Data: []byte("h")}
+	sets := []struct {
+		name  string
+		store bool
+		set   func() dcp.BlockError
+		done  func() bool
+	}{
+		{"name", true, func() dcp.BlockError { return station{d}.SetName("after", true) }, func() bool { return d.StationName() == "after" }},
+		{"address", false, func() dcp.BlockError { return station{d}.SetIP(gateway, true) }, func() bool { return d.IP() == gateway }},
+		{"address, store", true, func() dcp.BlockError { return station{d}.SetIP(gateway, false) }, func() bool { return d.IP() == gateway }},
+		{"DHCP", false, func() dcp.BlockError { return station{d}.SetDHCP(option, true) }, func() bool { return len(d.DHCP()) == 1 }},
+		{"DHCP, temporary", false, func() dcp.BlockError { return station{d}.SetDHCP(option, false) }, func() bool { return len(d.DHCP()) == 1 }},
+		{"reset", false, func() dcp.BlockError { return station{d}.ResetToFactory(dcp.ResetApplicationData) }, func() bool { return resets == 1 }},
+	}
+	for _, s := range sets {
+		refused := 0
+		try := func() {
+			during = nil
+			if _, err := p.connect(request()); err != nil {
+				refused++
+			}
+		}
+		if s.store {
+			st.once(try)
+		} else {
+			during = try
+		}
+		if e := s.set(); e != dcp.BlockErrorNone || !s.done() {
+			t.Errorf("%s: %v, carried out %v", s.name, e, s.done())
+		}
+		if refused != 1 || len(d.ARs()) != 0 {
+			t.Errorf("%s: %d Connects refused, %d ARs", s.name, refused, len(d.ARs()))
+		}
+		// The Set ended: the next Connect goes on.
+		if r := request(); true {
+			if _, err := p.connect(r); err != nil {
+				t.Fatalf("%s: the Connect after it: %v", s.name, err)
+			}
+			if e := s.set(); e != dcp.BlockErrorSetNotPossible {
+				t.Errorf("%s while the AR exists: %v", s.name, e)
+			}
+			if err := p.release(r); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, 5*time.Second, "no AR", func() bool { return len(d.ARs()) == 0 && !(station{d}).RejectSets() })
+		}
+	}
+	if resets != 1 {
+		t.Errorf("the application was reset %d times: by a refused reset too", resets)
+	}
 }
 
-// TestSetWhileAConnectForbidsIt: an AR that forbids DCP Sets and comes
-// while a Set is carried out keeps the name, the address and the state,
-// stored ones included.
-func TestSetWhileAConnectForbidsIt(t *testing.T) {
-	setup := func(t *testing.T, st *hookStore, h Handler) *Device {
+// TestRefusedSetKeepsTheStore: between the save of a Set and the store as
+// it was, after the application refused it, nothing else is saved; a store
+// that cannot be restored at once is before the next change.
+func TestRefusedSetKeepsTheStore(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		st := &hookStore{Store: store.NewMemory()}
 		n := newNet(t)
-		d, _ := n.device(h, func(c *Config) { c.Store = st })
+		var d *Device
+		busy := 0
+		d, _ = n.device(nil, func(c *Config) {
+			c.Store = st
+			c.ApplyIP = func(dcp.IPSuite, bool) error {
+				if err := d.persist(func(p *persisted) { p.IM = toStoredIM(IMData{}) }); errors.Is(err, errStoreBusy) {
+					busy++
+				}
+				if broken {
+					st.fail.Store(true)
+				}
+				return errors.New("refused")
+			}
+		})
 		if e := (station{d}).SetName("before", true); e != dcp.BlockErrorNone {
 			t.Fatal(e)
 		}
+		next := d.IP()
+		next.Gateway = netip.MustParseAddr("192.168.0.254")
+		if e := (station{d}).SetIP(next, true); e != dcp.BlockErrorSetNotPossible || busy != 1 {
+			t.Fatalf("SetIP: %v, %d changes refused meanwhile", e, busy)
+		}
+		if s := d.Stats().Store; s.Uncertain != broken {
+			t.Errorf("uncertain %v, store broken %v", s.Uncertain, broken)
+		}
+		st.fail.Store(false)
+		if e := (station{d}).SetName("after", true); e != dcp.BlockErrorNone {
+			t.Fatal(e)
+		}
+		p := stored(t, st, DefaultStoreKey)
+		if p.IP != nil || p.Name == nil || *p.Name != "after" {
+			t.Errorf("stored IP %v, name %v", p.IP, p.Name)
+		}
+	}
+}
+
+// TestDHCPOptionsAfterARestart: an option the device took permanently is
+// there after a restart, whatever was stored before it.
+func TestDHCPOptionsAfterARestart(t *testing.T) {
+	big := func(code uint8) dcp.DHCPParameter { return dcp.DHCPParameter{Code: code, Data: make([]byte, 255)} }
+	start := func(t *testing.T, st store.Store) *Device {
+		d, _ := newNet(t).device(nil, func(c *Config) {
+			c.Store = st
+			c.SetDHCP = func(dcp.DHCPParameter, bool) dcp.BlockError { return dcp.BlockErrorNone }
+		})
 		return d
 	}
-	ends := func(t *testing.T, d *Device) {
-		d.mu.Lock()
-		clear(d.ars)
-		d.mu.Unlock()
-	}
-	t.Run("name", func(t *testing.T) {
-		st := &hookStore{Store: store.NewMemory()}
-		d := setup(t, st, nil)
-		st.once(func() { rejecting(d) })
-		if e := (station{d}).SetName("after", true); e != dcp.BlockErrorSetNotPossible {
-			t.Errorf("SetName: %v", e)
+	host := dcp.DHCPParameter{Code: 12, Data: []byte("h")}
+	t.Run("stored before", func(t *testing.T) {
+		st := store.NewMemory()
+		d := start(t, st)
+		if err := d.persist(func(p *persisted) {
+			for code := uint8(90); code < 100; code++ {
+				p.DHCP = append(p.DHCP, big(code))
+			}
+		}); err != nil {
+			t.Fatal(err)
 		}
-		ends(t, d)
-		d.mu.Lock()
-		stored := d.stored.Name
-		d.mu.Unlock()
-		if d.StationName() != "before" || stored == nil || *stored != "before" {
-			t.Errorf("name %q, stored %v", d.StationName(), stored)
+		_ = d.Close()
+		d = start(t, st)
+		if e := (station{d}).SetDHCP(host, true); e != dcp.BlockErrorNone || len(d.DHCP()) != 1 {
+			t.Fatalf("SetDHCP: %v, %d options", e, len(d.DHCP()))
 		}
-	})
-	t.Run("address", func(t *testing.T) {
-		st := &hookStore{Store: store.NewMemory()}
-		d := setup(t, st, nil)
-		was := d.IP()
-		next := was
-		next.Gateway = netip.MustParseAddr("192.168.0.254")
-		st.once(func() { rejecting(d) })
-		if e := (station{d}).SetIP(next, true); e != dcp.BlockErrorSetNotPossible {
-			t.Errorf("SetIP: %v", e)
-		}
-		if e := (station{d}).SetIP(next, true); e != dcp.BlockErrorSetNotPossible {
-			t.Errorf("SetIP while the AR exists: %v", e)
-		}
-		ends(t, d)
-		d.mu.Lock()
-		stored := d.stored.IP
-		d.mu.Unlock()
-		if d.IP() != was || stored != nil {
-			t.Errorf("address %v, stored %v", d.IP(), stored)
+		_ = d.Close()
+		if got := start(t, st).DHCP(); len(got) != 1 || got[0].Code != 12 {
+			t.Errorf("after the restart %d options", len(got))
 		}
 	})
-	t.Run("reset", func(t *testing.T) {
-		var d *Device
-		h := newRecHandler()
-		d = setup(t, &hookStore{Store: store.NewMemory()}, resetHook{h, func() { rejecting(d) }})
-		if e := (station{d}).ResetToFactory(dcp.ResetAllData); e != dcp.BlockErrorSetNotPossible {
-			t.Errorf("ResetToFactory: %v", e)
+	t.Run("hidden by a temporary one", func(t *testing.T) {
+		st := store.NewMemory()
+		d := start(t, st)
+		if e := (station{d}).SetDHCP(big(43), true); e != dcp.BlockErrorNone {
+			t.Fatal(e)
 		}
-		if len(d.ARs()) != 1 || d.StationName() != "before" {
-			t.Errorf("%d ARs, name %q", len(d.ARs()), d.StationName())
+		if e := (station{d}).SetDHCP(dcp.DHCPParameter{Code: 43, Data: []byte{1}}, false); e != dcp.BlockErrorNone {
+			t.Fatal(e)
 		}
-		ends(t, d)
+		taken := 1
+		for code := uint8(90); code < 100; code++ {
+			if (station{d}).SetDHCP(big(code), true) == dcp.BlockErrorNone {
+				taken++
+			}
+		}
+		_ = d.Close()
+		if got := start(t, st).DHCP(); len(got) != taken {
+			t.Errorf("%d options taken, %d after the restart", taken, len(got))
+		}
 	})
 }
 
@@ -117,7 +230,8 @@ func (r resetHook) ResetToFactory(mode uint16) dcp.BlockError {
 // hookStore runs a function once, at the next Save.
 type hookStore struct {
 	store.Store
-	fn func()
+	fn   func()
+	fail atomic.Bool
 }
 
 func (s *hookStore) once(fn func()) { s.fn = fn }
@@ -126,6 +240,9 @@ func (s *hookStore) Save(ctx context.Context, key string, b []byte) error {
 	if fn := s.fn; fn != nil {
 		s.fn = nil
 		fn()
+	}
+	if s.fail.Load() {
+		return errors.New("broken")
 	}
 	return s.Store.Save(ctx, key, b)
 }
@@ -231,7 +348,8 @@ func TestResetAllDataResetsPorts(t *testing.T) {
 	if w, _, _ := state(); w != 4 {
 		t.Errorf("after a reset of the application data %d records are left", w)
 	}
-	if e := (station{d}).ResetToFactory(dcp.ResetAllData); e != dcp.BlockErrorNone {
+	// The communication parameters, as p-net resets its port data.
+	if e := (station{d}).ResetToFactory(dcp.ResetCommunication); e != dcp.BlockErrorNone {
 		t.Fatal(e)
 	}
 	if w, tx, role := state(); w != 0 || !tx || role != mrp.RoleClient || len(mismatch(d)) != 0 {
@@ -341,4 +459,130 @@ func TestCloseTakesTheBoundaryBack(t *testing.T) {
 	if !full.adjustEnded {
 		t.Error("Close leaves the adjustments")
 	}
+}
+
+// TestRefusedReconnectLeavesThePort: what a refused reconnect took from the
+// controller's port does not come back on it once the port belongs to
+// another controller.
+func TestRefusedReconnectLeavesThePort(t *testing.T) {
+	const port = model.SubslotPort1
+	for _, built := range []bool{false, true} {
+		n := newNet(t)
+		d, _ := n.device(nil)
+		p := n.peer(d, "192.168.0.2", true)
+		// Two controllers in one station.
+		reqA, reqC := p.ioCAR(), p.ioCAR()
+		reqA.IOCRs[0].FrameID, reqC.IOCRs[0].FrameID = 0xC001, 0xC002
+		reqC.AR.InitiatorObject = pnio.ObjectUUID(2, 1, 0xF000)
+		p.establish(reqA)
+		x := &pdevPeer{t: t, p: p, ar: reqA.AR.ARUUID}
+		adj := pnio.PDPortDataAdjust{Subslot: port, HasPeerToPeerBoundary: true, PeerToPeerBoundary: pnio.PeerToPeerNoLLDP}
+		if err := x.write(port, pnio.IndexPDPortDataAdjust, adj.Append(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if err := x.write(port, pnio.IndexPDPortDataCheck, check(port, pnio.CheckPeer{PortID: "port-001", ChassisID: "absent"})); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, 5*time.Second, "a mismatch", func() bool { return len(mismatch(d)) > 0 })
+		p.establish(reqC)
+		again := p.ioCAR()
+		again.IOCRs[0].FrameID = 0xC002 // the other AR's
+		if built {
+			// Refused later: the AR ends while it is built.
+			again.IOCRs[0].FrameID = 0xC003
+			hookOnce(d, connectBuilt, func(a *ar) { d.abort(a, pnio.AbortAlarmInd, false) })
+		}
+		if _, err := p.connect(again); err == nil {
+			t.Fatal("the reconnect was accepted")
+		}
+		if o := d.ownerOf(0, port); o == nil || o.uuid != reqC.AR.ARUUID {
+			t.Fatalf("the port belongs to %v", o)
+		}
+		d.mu.Lock()
+		left := len(d.pd.adjusts) + len(d.pd.checks)
+		d.mu.Unlock()
+		if left != 0 || len(mismatch(d)) != 0 || !d.ports[0].lldpA.Transmitting() {
+			t.Errorf("built %v: %d records, mismatch %#x, LLDP %v", built, left, mismatch(d), d.ports[0].lldpA.Transmitting())
+		}
+	}
+}
+
+// TestPortsOfTwoControllers: a controller that does not answer the alarm of
+// its port does not delay the one of another controller's port.
+func TestPortsOfTwoControllers(t *testing.T) {
+	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient})
+	only := func(port uint16) *model.Device {
+		m := testModel()
+		m.Capabilities.Ports = 3
+		m.DAP = model.StandardDAP("DAP", 0x00000100, 3)
+		m.DAP.Submodules = slices.DeleteFunc(slices.Clone(m.DAP.Submodules), func(s model.Submodule) bool {
+			return s.Subslot > model.SubslotInterface && s.Subslot != port
+		})
+		m.Slots = slotsOnly(port - model.SubslotInterface).Slots
+		return m
+	}
+	const portA, portB = model.SubslotPort1, model.SubslotPort1 + 1
+	a, b := n.peer(d, "192.168.0.2", true), n.peer(d, "192.168.0.3", true)
+	reqA, reqB := a.ioCARFor(only(portA)), b.ioCARFor(only(portB))
+	alarmed := make(chan struct{}, 8)
+	silent := make(chan struct{}, 8)
+	a.openAlarms(reqA, a.establish(reqA), func(bool, pnio.AlarmNotification, *alarm.Endpoint) { silent <- struct{}{} })
+	b.openAlarms(reqB, b.establish(reqB), func(_ bool, an pnio.AlarmNotification, ep *alarm.Endpoint) {
+		ack := pnio.AckFor(&an, pnio.Status{})
+		alarmed <- struct{}{}
+		go func() { _ = ep.Send(context.Background(), ack.Append(nil)) }()
+	})
+	if o := d.ownerOf(0, portB); o == nil || o.uuid != reqB.AR.ARUUID {
+		t.Fatalf("port 2 belongs to %v", o)
+	}
+	write := func(p *peer, req *pnio.ConnectRequest, port uint16) {
+		x := &pdevPeer{t: t, p: p, ar: req.AR.ARUUID}
+		if err := x.write(port, pnio.IndexPDPortDataCheck, check(port, pnio.CheckPeer{PortID: "port-001", ChassisID: "absent"})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(a, reqA, portA)
+	<-silent
+	write(b, reqB, portB)
+	select {
+	case <-alarmed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the second controller's alarm waits for the first controller")
+	}
+}
+
+// TestOwedToTheNewOwner: an alarm that could not go to an AR whose
+// submodule meanwhile passed to another does not replace what that one is
+// owed.
+func TestOwedToTheNewOwner(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil)
+	p := n.peer(d, "192.168.0.2", true)
+	req := p.ioCAR()
+	if _, err := p.connect(req); err != nil { // not in Data: no alarms yet
+		t.Fatal(err)
+	}
+	k := key{1, 1}
+	next := &ar{uuid: rpc.NewRandomUUID(), typ: pnio.ARTypeIOCARSingle}
+	was := d.ownerOf(1, 1)
+	d.diagFailed = func() {
+		d.mu.Lock()
+		d.diagOwed[k] = owedDiag{ar: next}
+		d.mu.Unlock()
+		d.imgMu.Lock()
+		d.owner[k] = next
+		d.imgMu.Unlock()
+	}
+	if err := d.AddDiagnosis(context.Background(), 1, 1, pnio.DiagnosisItem{ChannelNumber: 1, ErrorType: pnio.ChannelErrLineBreak}); err == nil {
+		t.Fatal("an alarm before Data")
+	}
+	d.imgMu.Lock()
+	d.owner[k] = was
+	d.imgMu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if o := d.diagOwed[k]; o.ar != next {
+		t.Errorf("owed to %v", o.ar)
+	}
+	delete(d.diagOwed, k)
 }

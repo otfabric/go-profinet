@@ -511,7 +511,8 @@ func (p *Port) WriteFrame(ctx context.Context, b []byte) error {
 		if !p.stalled {
 			err = p.writeWait(ctx)
 		}
-		p.stalled = err != nil
+		// A wait that its context cut short says nothing about the port.
+		p.stalled = err != nil && (p.stalled || ctx.Err() == nil)
 	} else {
 		p.stalled = false
 	}

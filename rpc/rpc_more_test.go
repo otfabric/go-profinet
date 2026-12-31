@@ -789,13 +789,18 @@ func FuzzServer(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = peer.WriteTo(b, s.LocalAddr())
 		// The server handles packets in order: a PING on a fresh activity
-		// is answered with NOCALL once b was processed.
+		// is answered with NOCALL once b was processed. The server drops a
+		// reply when maxReplies are being sent: the peer asks again.
 		probe := Header{Type: TypePing, DRep: le, Activity: NewRandomUUID(), SeqNum: 1}
 		_, _ = peer.WriteTo(probe.AppendTo(nil), s.LocalAddr())
-		for {
-			h, _, _, ok := peer.recv(5 * time.Second)
+		for asked := 1; ; {
+			h, _, _, ok := peer.recv(500 * time.Millisecond)
 			if !ok {
-				t.Fatal("server stopped answering")
+				if asked++; asked > 10 {
+					t.Fatal("server stopped answering")
+				}
+				_, _ = peer.WriteTo(probe.AppendTo(nil), s.LocalAddr())
+				continue
 			}
 			if h.Activity == probe.Activity {
 				if h.Type != TypeNoCall {

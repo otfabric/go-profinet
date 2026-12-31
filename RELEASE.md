@@ -41,33 +41,47 @@ upgrade.
 
 ### Changed
 
-- **Device:** a DCP reset of all data also takes back what controllers wrote
-  to the ports, the interface and MRP, as p-net's `pf_pdport_reset_all`. A
+- **Device:** a DCP reset of the communication parameters, or of more, also
+  takes back what controllers wrote to the ports, the interface and MRP, as
+  p-net's `pf_pdport_reset_all`. A
   port that passes to another controller starts as at a Connect, and `Close`
   takes back port boundaries.
-- **Device:** the station is asked before every block of a DCP Set, and again
-  before a name, address or reset takes effect, whether an AR forbids Sets.
+- **Device:** the station is asked before every block of a DCP Set whether an
+  AR forbids Sets, a reset before the application resets anything. While a
+  Set is carried out a Connect is refused ("state conflict"); a controller
+  repeats it. A Set the application refuses leaves the store as it was.
 - **Device:** DHCP options that would not fit an Identify response beside the
   longest name are refused (DCP "resource error"; `ErrInvalidConfig` from
-  `New`).
+  `New`), now and after a restart.
+- **Device:** each port's checks are evaluated on their own: a controller that
+  does not answer an alarm does not delay those of another's port.
 - **DCP:** a Set of more than 186 blocks, which cannot be answered, is ignored
   and counted.
 - **RPC server:** when `MaxActivities` is reached, the idle activity of the
-  host that has most gives way. Its own answers (WORKING, FACK, cached
-  responses) no longer wait for one another. `MaxMessage` bounds a message of
+  source that has most (an IPv4 address or an IPv6 /64) gives way. Its own
+  answers (WORKING, FACK, rejects, cached responses) no longer wait for one another. `MaxMessage` bounds a message of
   one packet too.
 - **Controller:** `WriteMultiple` returns an error, with the statuses that
   came, when the device answers fewer results than items. A Connect response
   whose output FrameID is not one of cyclic data is refused.
   `Reparameterize` that waits for another one ends with its context.
 - **LLDP:** in a full neighbor table a new neighbor takes the place of the one
-  heard from longest ago; before, it was not learned.
+  heard from longest ago; before, it was not learned. `Agent.Alias`, and with
+  it the device's DCP alias, is that of the neighbor heard from most recently;
+  before, of the first by chassis ID.
 - **AF_PACKET:** a write waits for room at most 100 ms, within its context,
-  and then fails with `ErrTimeout`; the socket receives nothing before it is
+  and then fails with `ErrTimeout`. An alarm that found no room fails with
+  `ErrResourceExhausted` and does not end its AR; a DCP Get or Set uses its
+  next attempt. The socket receives nothing before it is
   bound to its interface.
 - **GSDML and models:** more work and memory is bounded: records of all device
   access points together (`AnalyzeModels`, 64 MiB), 65 536 parameter records
-  in the plugged modules, names, numbers, issues and their texts.
+  in the plugged modules, names, numbers, issues and their texts. Results
+  share data where a document repeats it: device access points of one ID in
+  `AnalyzeModels` their model, modules of `Configuration.Resolve` their
+  submodules, fields of one ValueItem their `Values`. Copy before a change.
+  The values a field cannot hold are listed for the first field that names
+  the ValueItem.
 
 ### Fixed
 

@@ -424,17 +424,36 @@ func (d *Device) resetPhysicalDevice() {
 // resetPorts removes the checks and adjustments of ports, and the
 // diagnoses they made, for the AR that takes them; undo restores them.
 func (d *Device) resetPorts(a *ar, ports []uint16) (undo func()) {
-	type saved struct {
-		check  *pnio.PDPortDataCheck
-		adjust *pnio.PDPortDataAdjust
-		active []uint16
-		diags  []pnio.DiagnosisItem
-	}
-	prev := map[uint16]saved{}
 	d.mu.Lock()
+	prev := d.resetPortsLocked(ports)
+	d.mu.Unlock()
+	if len(prev) == 0 {
+		return func() {}
+	}
+	if a != nil {
+		d.log.Debugf("device: AR %s: port checks and adjustments of %#x reset", a.uuid, ports)
+	}
+	d.applyAdjust()
+	d.pokePDev()
+	return func() { d.restorePorts(a, prev) }
+}
+
+// savedPort is what resetPortsLocked removed from a port.
+type savedPort struct {
+	check  *pnio.PDPortDataCheck
+	adjust *pnio.PDPortDataAdjust
+	active []uint16
+	diags  []pnio.DiagnosisItem
+}
+
+// resetPortsLocked removes the checks, adjustments and mismatch diagnoses
+// of ports and returns those there were; mu held. When there were any, the
+// caller calls applyAdjust and pokePDev without it.
+func (d *Device) resetPortsLocked(ports []uint16) map[uint16]savedPort {
+	prev := map[uint16]savedPort{}
 	for _, sub := range ports {
 		k := key{0, sub}
-		s := saved{check: d.pd.checks[sub], adjust: d.pd.adjusts[sub], active: d.pd.active[sub]}
+		s := savedPort{check: d.pd.checks[sub], adjust: d.pd.adjusts[sub], active: d.pd.active[sub]}
 		for _, it := range d.diags[k] {
 			if isPDevMismatch(it) {
 				s.diags = append(s.diags, it)
@@ -451,43 +470,42 @@ func (d *Device) resetPorts(a *ar, ports []uint16) (undo func()) {
 	if len(prev) > 0 {
 		d.pd.gen++
 	}
-	d.mu.Unlock()
-	if len(prev) == 0 {
-		return func() {}
-	}
-	if a != nil {
-		d.log.Debugf("device: AR %s: port checks and adjustments of %#x reset", a.uuid, ports)
-	}
-	d.applyAdjust()
-	d.pokePDev()
-	return func() {
-		d.mu.Lock()
-		d.pd.gen++
-		for sub, s := range prev {
-			if d.pd.checks[sub] != nil || d.pd.adjusts[sub] != nil {
-				continue // written since the reset: the write stands
-			}
-			if s.check != nil {
-				d.pd.checks[sub] = s.check
-			}
-			if s.adjust != nil {
-				d.pd.adjusts[sub] = s.adjust
-			}
-			if len(s.active) > 0 {
-				d.pd.active[sub] = s.active
-			}
-			k := key{0, sub}
-			for _, it := range s.diags {
-				if !slices.Contains(d.diags[k], it) {
-					d.diags[k] = append(d.diags[k], it)
-				}
+	return prev
+}
+
+// restorePorts gives the ports back what the refused Connect of a removed.
+// Not one that belongs to another AR by now: it starts as at that AR's
+// Connect.
+func (d *Device) restorePorts(a *ar, prev map[uint16]savedPort) {
+	d.mu.Lock()
+	d.pd.gen++
+	for sub, s := range prev {
+		k := key{0, sub}
+		if o := d.ownerOf(k.slot, k.subslot); o != nil && o != a {
+			continue
+		}
+		if d.pd.checks[sub] != nil || d.pd.adjusts[sub] != nil {
+			continue // written since the reset: the write stands
+		}
+		if s.check != nil {
+			d.pd.checks[sub] = s.check
+		}
+		if s.adjust != nil {
+			d.pd.adjusts[sub] = s.adjust
+		}
+		if len(s.active) > 0 {
+			d.pd.active[sub] = s.active
+		}
+		for _, it := range s.diags {
+			if !slices.Contains(d.diags[k], it) {
+				d.diags[k] = append(d.diags[k], it)
 			}
 		}
-		d.mu.Unlock()
-		d.log.Debugf("device: AR %s: Connect refused, port checks and adjustments of %#x restored", a.uuid, ports)
-		d.applyAdjust()
-		d.pokePDev()
 	}
+	d.mu.Unlock()
+	d.log.Debugf("device: AR %s: Connect refused, port checks and adjustments restored", a.uuid)
+	d.applyAdjust()
+	d.pokePDev()
 }
 
 // isPDevMismatch reports whether it is a remote mismatch diagnosis of
@@ -496,31 +514,30 @@ func isPDevMismatch(it pnio.DiagnosisItem) bool {
 	return it.ChannelNumber == pdevChannel && it.ErrorType == pnio.ChannelErrRemoteMismat
 }
 
-// pokePDev asks the evaluator to check the ports again.
+// pokePDev asks the evaluators to check the ports again.
 func (d *Device) pokePDev() {
-	select {
-	case d.pdPoke <- struct{}{}:
-	default:
+	for _, poke := range d.pdPoke {
+		select {
+		case poke <- struct{}{}:
+		default:
+		}
 	}
 }
 
-// evalPDev evaluates the port checks whenever something they depend on
-// changes: a write, the LLDP neighbors, the link. One goroutine does it,
-// so diagnoses change in order and the alarms they cause never block
-// LLDP or RPC.
-func (d *Device) evalPDev() {
+// evalPDev evaluates the checks of a port whenever something they depend
+// on changes: a write, the LLDP neighbors, the link. One goroutine for each
+// port does it, so its diagnoses change in order, the alarms they cause
+// never block LLDP or RPC, and a controller that does not answer the
+// alarm of one port does not delay those of another's.
+func (d *Device) evalPDev(subslot uint16, poke <-chan struct{}) {
 	defer d.wg.Done()
 	for {
 		select {
 		case <-d.ctx.Done():
 			return
-		case <-d.pdPoke:
+		case <-poke:
 		}
-		for _, sm := range d.model.DAP.Submodules {
-			if d.isPort(0, sm.Subslot) {
-				d.evalPort(sm.Subslot)
-			}
-		}
+		d.evalPort(subslot)
 	}
 }
 
@@ -585,10 +602,11 @@ func (d *Device) evalPort(subslot uint16) {
 	recorded, err := d.setPortMismatch(ctx, subslot, gen, want)
 	if err != nil {
 		d.log.Debugf("device: port %#x: %v", subslot, err)
-		if !recorded && d.ctx.Err() == nil {
-			// Its turn did not come in time: evaluate again.
-			d.pokePDev()
-		}
+	}
+	if !recorded && d.ctx.Err() == nil {
+		// Its turn did not come in time, or something changed meanwhile,
+		// the diagnosis of another port among it: evaluate again.
+		d.pokePDev()
 	}
 	if recorded && len(want) > 0 {
 		d.log.Infof("device: port %#x: remote mismatch %#x", subslot, want)

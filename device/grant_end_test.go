@@ -115,6 +115,12 @@ func TestSupervisorWatchEndsWithTheAR(t *testing.T) {
 		if err := p.release(req); err != nil {
 			t.Fatal(err)
 		}
+		// The Release is answered before the AR gives its place back.
+		eventually(t, 5*time.Second, "the AR ended", func() bool {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return len(d.ars) == 0
+		})
 	}
 	eventually(t, 5*time.Second, "every watch ended", func() bool { return goroutinesIn("(*Device).watchIdle") == 0 })
 }

@@ -191,7 +191,8 @@ func (d *Device) loadState() {
 			d.dhcp = id.DHCP
 		} else {
 			// Stored before SetDHCP refused them: the device would not
-			// be found.
+			// be found. The next save drops them.
+			d.stored.DHCP = nil
 			d.log.Warnf("device: the stored DHCP options do not fit an Identify response: not used")
 		}
 	}
@@ -257,11 +258,53 @@ func (d *Device) persist(change func(p *persisted)) error {
 // Without a store, change and apply run as they would with one. An error
 // of change refuses the change: nothing is saved and it is returned.
 func (d *Device) persistApply(ctx context.Context, change func(p *persisted) error, apply func()) error {
+	return d.persistDecided(ctx, change, nil, apply)
+}
+
+// persistSet saves what a DCP Set changes and lets the application carry
+// it out. A Set that decide refuses leaves the stored state as it was: no
+// other change is saved between the two.
+func (d *Device) persistSet(change func(p *persisted) error, decide func() dcp.BlockError) dcp.BlockError {
+	code := dcp.BlockErrorNone
+	err := d.persistDecided(d.ctx, change, func() error {
+		if code = decide(); code != dcp.BlockErrorNone {
+			return errSetRefused
+		}
+		return nil
+	}, nil)
+	if err != nil && code == dcp.BlockErrorNone {
+		return dcp.BlockErrorResource
+	}
+	return code
+}
+
+// errSetRefused is a DCP Set the application did not carry out.
+var errSetRefused = errors.New("device: Set refused")
+
+// persistDecided is persistApply with a decision between the save and
+// apply: when decide (nil: none) fails, the store gets back the state it
+// had, or is left uncertain until the device has restored it (reconcile),
+// and the error of decide is returned. The change keeps the store until
+// then. decide runs without storeMu and may call the application; what it
+// waits for is bounded.
+func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) error, decide func() error, apply func()) error {
 	d.storeMu.Lock()
+	// decided asks decide without storeMu.
+	decided := func() error {
+		if decide == nil {
+			return nil
+		}
+		d.storeMu.Unlock()
+		defer d.storeMu.Lock()
+		return decide()
+	}
 	if d.cfg.Store == nil {
 		defer d.storeMu.Unlock()
 		var p persisted
 		if err := change(&p); err != nil {
+			return err
+		}
+		if err := decided(); err != nil {
 			return err
 		}
 		if apply != nil {
@@ -286,6 +329,9 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted) err
 		// An unchanged state is not saved again: a repeated request (a
 		// DCP Set retransmitted) keeps the previous version a store
 		// holds for recovery.
+		if err == nil {
+			err = decided()
+		}
 		if err == nil && apply != nil {
 			apply()
 		}
@@ -297,7 +343,7 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted) err
 	err = d.storeCall(ctx, func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, b) })
 	d.storeMu.Lock()
 	defer d.storeMu.Unlock()
-	d.storeSaving = false
+	defer func() { d.storeSaving = false }()
 	if err != nil {
 		d.storeStats.Failed++
 		// A save that never started leaves the store as it was.
@@ -308,6 +354,18 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted) err
 		return fmt.Errorf("device: save state: %w", err)
 	}
 	d.storeStats.Saved++
+	if err := decided(); err != nil {
+		d.storeFenced = true
+		d.storeMu.Unlock()
+		rerr := d.reconcile(d.ctx)
+		d.storeMu.Lock()
+		if rerr != nil {
+			d.log.Warnf("device: restore stored state %q: %v", d.storeKey, rerr)
+			return err
+		}
+		d.storeFenced = false
+		return err
+	}
 	d.stored = p
 	d.savedRaw = b
 	if apply != nil {

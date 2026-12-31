@@ -24,7 +24,8 @@ const (
 	MaxDepth = 256
 
 	// maxNamespaceName is the longest namespace name, in octets. Marshal
-	// writes a name again for each element that changes the namespace.
+	// writes a name again for each element that changes the namespace or has
+	// an attribute of it.
 	maxNamespaceName = 512
 	// maxDigits is the longest Integer or Decimal, in characters (XML
 	// Schema Part 2, 3.2.3 asks for 18 digits at least).
@@ -137,6 +138,7 @@ func ParseNode(data []byte) (*Node, error) {
 	var stack []*Node
 	var raw []xml.Name // the start tags as written, to match end tags
 	var root *Node
+	in := inScope{}
 	elements := 0
 	var text []byte // the character data since the last tag
 	flush := func() {
@@ -172,7 +174,7 @@ func ParseNode(data []byte) (*Node, error) {
 			if len(stack) > 0 {
 				parentNS = stack[len(stack)-1].ns
 			}
-			n, err := startNode(t, parentNS, line)
+			n, err := startNode(t, parentNS, in, line)
 			if err != nil {
 				return nil, err
 			}
@@ -189,6 +191,9 @@ func ParseNode(data []byte) (*Node, error) {
 				return nil, fmt.Errorf("typed: %w: line %d: unexpected end tag </%s>", profinet.ErrMalformed, lineOf(d), rawName(t.Name))
 			}
 			flush()
+			if n := stack[len(stack)-1]; len(stack) == 1 || n.ns != stack[len(stack)-2].ns {
+				in.leave(n.ns)
+			}
 			stack, raw = stack[:len(stack)-1], raw[:len(raw)-1]
 		case xml.CharData:
 			if len(stack) > 0 {
@@ -209,6 +214,36 @@ func ParseNode(data []byte) (*Node, error) {
 	return root, nil
 }
 
+// inScope is the namespace of each prefix while a document is read, the
+// innermost declaration last: a lookup does not cost the nesting depth.
+type inScope map[string][]string
+
+func (in inScope) enter(s *nsScope) {
+	for prefix, ns := range s.decl {
+		in[prefix] = append(in[prefix], ns)
+	}
+}
+
+func (in inScope) leave(s *nsScope) {
+	if s == nil {
+		return
+	}
+	for prefix := range s.decl {
+		in[prefix] = in[prefix][:len(in[prefix])-1]
+	}
+}
+
+// lookup is Node.lookupPrefix for the element being read.
+func (in inScope) lookup(prefix string) (string, bool) {
+	if prefix == "xml" {
+		return nsXML, true
+	}
+	if s := in[prefix]; len(s) > 0 {
+		return s[len(s)-1], true
+	}
+	return "", prefix == ""
+}
+
 func lineOf(d *xml.Decoder) int {
 	line, _ := d.InputPos()
 	return line
@@ -226,8 +261,8 @@ func rawName(n xml.Name) string {
 // XML 1.0), resolves the element's and the attributes' prefixes, and
 // refuses an undeclared prefix, an undeclared default (xmlns:p=""), a
 // reserved prefix bound elsewhere, and two attributes with one expanded
-// name.
-func startNode(t xml.StartElement, parentNS *nsScope, line int) (*Node, error) {
+// name. The declarations enter in.
+func startNode(t xml.StartElement, parentNS *nsScope, in inScope, line int) (*Node, error) {
 	n := &Node{Line: line, ns: parentNS}
 	var decl map[string]string
 	for _, a := range t.Attr {
@@ -257,29 +292,20 @@ func startNode(t xml.StartElement, parentNS *nsScope, line int) (*Node, error) {
 		}
 		decl[prefix] = a.Value
 	}
+	if decl != nil {
+		in.enter(n.ns)
+	}
 	if t.Name.Space == "xmlns" {
 		return nil, fmt.Errorf("typed: %w: line %d: element <%s> has the reserved prefix xmlns", profinet.ErrMalformed, line, rawName(t.Name))
 	}
-	space, ok := n.lookupPrefix(t.Name.Space)
+	space, ok := in.lookup(t.Name.Space)
 	if !ok {
 		return nil, fmt.Errorf("typed: %w: line %d: element <%s>: prefix %q is not declared", profinet.ErrMalformed, line, rawName(t.Name), t.Name.Space)
 	}
 	n.Name = xml.Name{Space: space, Local: t.Name.Local}
 	var names map[xml.Name]bool
-	lookup := n.lookupPrefix
 	if len(t.Attr) >= manyAttrs {
 		names = make(map[xml.Name]bool, len(t.Attr))
-		found := map[string]string{}
-		lookup = func(prefix string) (string, bool) {
-			if ns, ok := found[prefix]; ok {
-				return ns, true
-			}
-			ns, ok := n.lookupPrefix(prefix)
-			if ok {
-				found[prefix] = ns
-			}
-			return ns, ok
-		}
 	}
 	for _, a := range t.Attr {
 		if a.Name.Space == "xmlns" || (a.Name.Space == "" && a.Name.Local == "xmlns") {
@@ -287,7 +313,7 @@ func startNode(t xml.StartElement, parentNS *nsScope, line int) (*Node, error) {
 		}
 		name := xml.Name{Local: a.Name.Local}
 		if a.Name.Space != "" {
-			ns, ok := lookup(a.Name.Space)
+			ns, ok := in.lookup(a.Name.Space)
 			if !ok || a.Name.Space == "" {
 				return nil, fmt.Errorf("typed: %w: line %d: attribute %s: prefix %q is not declared", profinet.ErrMalformed, line, rawName(a.Name), a.Name.Space)
 			}

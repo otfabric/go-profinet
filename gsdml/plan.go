@@ -178,7 +178,7 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 	physical := physicalSet.parse(dap.PhysicalSlots)
 	var writes []PlannedWrite
 	var planErr error
-	octets := 0
+	octets, records := 0, 0
 	m.Each(func(p model.PluggedSubmodule) {
 		if planErr != nil {
 			return
@@ -207,6 +207,11 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 				err = fmt.Errorf("%w: %s: the model does not match the file: %w", profinet.ErrInvalidConfig, pos, err)
 			}
 			planErr = err
+			return
+		}
+		// As in model.Device.Validate, and before the writes are made.
+		if records += len(st.recs); records > maxPluggedRecords {
+			planErr = fmt.Errorf("gsdml: %w: more than %d parameter records in the plugged submodules", profinet.ErrInvalidConfig, maxPluggedRecords)
 			return
 		}
 		if st.ref != nil {

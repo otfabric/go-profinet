@@ -61,6 +61,8 @@ type tnet struct {
 	t   *testing.T
 	net *vnet.Network
 	n   atomic.Uint32
+	// wrap, when set, stands between the next nodes and their endpoints.
+	wrap func(l2.Port) l2.Port
 }
 
 func newNet(t *testing.T) *tnet {
@@ -77,7 +79,11 @@ func (n *tnet) node(ip string) *node {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	mux := l2.NewMux(ep)
+	var port l2.Port = ep
+	if n.wrap != nil {
+		port = n.wrap(ep)
+	}
+	mux := l2.NewMux(port)
 	cfg := netstack.Config{}
 	if ip != "" {
 		cfg.Addr, cfg.Mask = netip.MustParseAddr(ip), mask

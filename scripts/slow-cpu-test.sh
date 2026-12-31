@@ -18,8 +18,11 @@ module=$(go list -m)
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT INT TERM
 if [ $# -eq 0 ]; then
+	# On its own line: a go list that fails ends the script.
+	all=$(go list ./...)
 	# shellcheck disable=SC2046
-	set -- $(go list ./... | grep -Ev '/(examples?|cmd|interop|versions)(/|$)')
+	set -- $(echo "$all" | grep -Ev '/(examples?|cmd|interop|versions)(/|$)')
+	[ $# -gt 0 ] || { echo "no packages to test" >&2; exit 1; }
 fi
 # Built together: the packages share most of their dependencies.
 mkdir "$out/bin" "$out/log"
@@ -45,6 +48,8 @@ run() {
 		: >"$out/failed"
 	fi
 }
+[ -n "$pkgs" ] || { echo "no tests in $*" >&2; exit 1; }
+echo "$(echo "$pkgs" | wc -l | tr -d ' ') packages with tests"
 i=0
 for f in "$out"/bin/*; do
 	run "$(basename "$f")" &

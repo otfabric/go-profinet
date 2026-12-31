@@ -56,7 +56,8 @@ identity, `SetName`, `SetIP`, `Signal`, `ResetToFactory`). The IO-Device uses
 it; an application rarely needs it directly. It spreads its Identify
 answers over the requested delay, answers Get with the requested blocks,
 applies Set blocks in order (with Control/Start and Control/Stop around
-them), and refuses other requesters for 3 s after a Get or Set.
+them), and while a requester has such a transaction open refuses the Sets of
+others, until 3 s after its last Set.
 
 It answers Identify, Get and Hello from a snapshot of the station's
 identity and never calls application code on its receive goroutine: the
@@ -98,7 +99,8 @@ untracked sources. Memory is fixed, and all sources together get at most
 the limit are dropped unanswered. `Audit` receives an `AuditEvent` (time,
 source, service, block, qualifier, outcome, BlockError) for every Set block but the transaction brackets,
 ResetToFactory included, every unsupported service and the start of each
-rate-limited episode; the responder logs the same events at Info level,
+rate-limited episode (a Set of more than 186 blocks, which cannot be
+answered, is only counted); the responder logs the same events at Info level,
 with fields when the logger is a `profinet.FieldLogger`. None of this
 authenticates a requester: a source address can be forged.
 
@@ -158,8 +160,8 @@ promise for a real network. Evidence and sources:
 | Constant | Resets |
 |----------|--------|
 | `ResetApplicationData` | the application's parameters |
-| `ResetCommunication` | the communication parameters: name and IP address |
+| `ResetCommunication` | the communication parameters: name and IP address; the IO-Device also takes back what controllers wrote to its ports, interface and MRP, as p-net does (`pf_pdport_reset_all`), for this mode and those below |
 | `ResetEngineering` | the engineering data |
-| `ResetAllData` | all stored data; the IO-Device also takes back what controllers wrote to its ports, interface and MRP (as p-net's `pf_pdport_reset_all`), for this and the two modes below |
+| `ResetAllData` | all stored data |
 | `ResetDevice` | the device, keeping its firmware |
 | `ResetAndRestoreDevice` | the device to its factory state |

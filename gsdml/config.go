@@ -94,11 +94,14 @@ type copies struct {
 	options  map[*owner][]SubmoduleOption
 	builtin  map[*owner][]model.Submodule
 	resolved map[*owner][]model.Submodule
+	// failed are the owners that do not resolve with nothing chosen, in
+	// the catalog.
+	failed map[*owner]error
 }
 
 func newCopies() *copies {
 	return &copies{records: map[*model.Record][]model.Record{}, options: map[*owner][]SubmoduleOption{},
-		builtin: map[*owner][]model.Submodule{}, resolved: map[*owner][]model.Submodule{}}
+		builtin: map[*owner][]model.Submodule{}, resolved: map[*owner][]model.Submodule{}, failed: map[*owner]error{}}
 }
 
 func (c *copies) submodule(s model.Submodule) model.Submodule {
@@ -228,7 +231,11 @@ type Configuration struct {
 // needs it, fails.
 func NewConfiguration(doc *Document, dapID string) (*Configuration, error) {
 	c := newConv(doc)
-	base, dap, err := c.dapBase(dapID)
+	dap, err := c.dapItem(dapID)
+	if err != nil {
+		return nil, err
+	}
+	base, err := c.dapBase(dap)
 	if err != nil {
 		return nil, err
 	}
@@ -241,18 +248,12 @@ func NewConfiguration(doc *Document, dapID string) (*Configuration, error) {
 	if dap.UseableModules != nil {
 		refs = dap.UseableModules.ModuleItemRefs
 	}
-	modules := map[string]*ModuleItem{}
-	if ap.ModuleList != nil {
-		for _, mi := range ap.ModuleList.ModuleItems {
-			modules[collapseSpace(mi.ID)] = mi
-		}
-	}
 	charged := map[*ModuleItem]bool{}
 	items := make([]*ModuleItem, len(refs))
 	for i, r := range refs {
-		mi := modules[collapseSpace(r.ModuleItemTarget)]
+		mi := c.moduleByID(r.ModuleItemTarget)
 		if mi == nil {
-			return nil, malformed("ModuleItemRef %q: no such module", r.ModuleItemTarget)
+			return nil, malformed("ModuleItemRef %q: no such module", clip(r.ModuleItemTarget))
 		}
 		items[i] = mi
 		if charged[mi] {
@@ -877,8 +878,8 @@ func (c *Configuration) ClearSubslot(slot, subslot uint16) error {
 // Capabilities.Ports); the plugged modules with their virtual submodules
 // and then their configurable ones in subslot order; and as the Catalog,
 // per module reference in file order, the module with its default
-// submodules, less those whose default does not resolve. Without
-// configurable submodules it is ToModel's model.
+// submodules, less those whose default does not resolve; the entries of
+// one module share its submodules and records. Without configurable submodules it is ToModel's model.
 //
 // It returns an error matching profinet.ErrInvalidConfig for a subslot
 // that several submodules are used in by default and that no Select or
@@ -941,9 +942,15 @@ func (mo *moduleOpt) resolve(slot uint16, sel map[uint16]*SubmoduleOption, cp *c
 		mod.Submodules = subs
 		return mod, nil
 	}
+	if err := cp.failed[mo.owner]; err != nil && slot == 0 && len(sel) == 0 {
+		return model.Module{}, err
+	}
 	mod = cp.module(mod)
 	extra, _, err := mo.owner.resolve(slot, sel, cp)
 	if err != nil {
+		if slot == 0 && len(sel) == 0 {
+			cp.failed[mo.owner] = err
+		}
 		return model.Module{}, err
 	}
 	mod.Submodules = append(mod.Submodules, extra...)
@@ -994,6 +1001,9 @@ func (ow *owner) resolve(slot uint16, sel map[uint16]*SubmoduleOption, cp *copie
 	subslots := make([]uint16, 0, len(placed))
 	for s := range placed {
 		subslots = append(subslots, s)
+	}
+	if n := len(subslots); n > maxModuleSubmodules {
+		return nil, 0, invalid("slot %d: %s has %d configurable submodules, more than the %d a C_SDU carries", slot, ow.name, n, maxModuleSubmodules)
 	}
 	slices.Sort(subslots)
 	out := make([]model.Submodule, 0, len(subslots))

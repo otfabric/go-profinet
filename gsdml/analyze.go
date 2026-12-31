@@ -206,11 +206,41 @@ type analysis struct {
 	c *conv
 	// held is what the reports keep so far, for maxAnalyzedOctets.
 	held int
+	// daps are the device access points converted so far, by the item, and
+	// first the item of each ID.
+	daps  map[*DeviceAccessPointItem]*convertedDAP
+	first map[string]*DeviceAccessPointItem
 	// seen are the modules counted in held, and refs the configurable
 	// submodules of each module's reference list.
 	seen map[*ModuleItem]error
 	refs map[*ModuleItem][]SubmoduleRef
 }
+
+// convertedDAP is what model returned for a device access point.
+type convertedDAP struct {
+	m           *model.Device
+	dapErr, err error
+}
+
+func newAnalysis(doc *Document) *analysis {
+	a := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{},
+		daps: map[*DeviceAccessPointItem]*convertedDAP{}, first: map[string]*DeviceAccessPointItem{}}
+	for i, d := range doc.ProfileBody.ApplicationProcess.DeviceAccessPointList.DeviceAccessPointItems {
+		if i == 0 {
+			a.first[""] = d
+		}
+		if a.first[d.ID] == nil {
+			a.first[d.ID] = d
+		}
+	}
+	return a
+}
+
+// recordHeld is what a record counts for beside its octets.
+const recordHeld = 64
+
+// heldBy returns what the records of the submodules count for.
+func heldBy(subs []model.Submodule) int { return recordOctets(subs) + recordHeld*recordCount(subs) }
 
 // hold counts what a report keeps. Beyond maxAnalyzedOctets it returns an
 // error, and so for everything that comes later.
@@ -236,7 +266,7 @@ func (a *analysis) module(mi *ModuleItem) (*convertedModule, error) {
 	m := a.c.module(mi)
 	err := m.err
 	if err == nil {
-		if err = a.hold(m.octets); err != nil {
+		if err = a.hold(heldBy(m.mod.Submodules)); err != nil {
 			// The module goes: a model that needs it is refused as well.
 			*m = convertedModule{err: err}
 		} else {
@@ -277,21 +307,31 @@ func (a *analysis) submoduleRefs(us *UseableSubmodules, path string) []Submodule
 	return out
 }
 
-// model is ToModel for a device access point, and the error of the DAP's
-// own content.
+// model is ToModel for the device access point of an ID, and the error of
+// the DAP's own content. The item that ToModel takes for a repeated or an
+// empty ID is converted once.
 func (a *analysis) model(dapID string) (m *model.Device, dapErr, err error) {
+	dap := a.first[dapID]
+	if d := a.daps[dap]; d != nil {
+		return d.m, d.dapErr, d.err
+	}
+	m, dapErr, err = a.convert(dap)
+	a.daps[dap] = &convertedDAP{m, dapErr, err}
+	return m, dapErr, err
+}
+
+func (a *analysis) convert(dap *DeviceAccessPointItem) (m *model.Device, dapErr, err error) {
 	if err := a.hold(0); err != nil {
 		return nil, nil, err
 	}
 	a.c.budget = MaxModelRecordOctets
-	m, dap, err := a.c.dapModel(dapID)
-	if err != nil {
+	if m, err = a.c.dapModel(dap); err != nil {
 		return nil, err, err
 	}
 	if m, err = a.c.addModules(m, dap); err != nil {
 		return nil, nil, err
 	}
-	if err := a.hold(recordOctets(m.DAP.Submodules) + slotOctets*len(m.Slots)); err != nil {
+	if err := a.hold(heldBy(m.DAP.Submodules) + slotOctets*len(m.Slots)); err != nil {
 		return nil, nil, err
 	}
 	return m, nil, nil
@@ -314,12 +354,14 @@ func (a *analysis) model(dapID string) (m *model.Device, dapErr, err error) {
 // It is a diagnostic: ToModel stays the conversion to use. A report's
 // Outcome and Err are always ToModel's, and its Model is ToModel's, only
 // for a DAP that converts, with one exception: the reports of one call keep
-// at most 64 MiB of records and slot lists together. A module or a DAP
+// at most 64 MiB of records (64 octets each beside their data) and slot
+// lists together. A module or a DAP
 // beyond that is not converted and has the outcome resource_exhausted,
 // though ToModel may convert it.
 //
 // A module several references name is converted once, and the models share
-// it. It returns an
+// it, as the reports share its ConfigurableSubmodules; the reports of a
+// repeated DAP ID have one Model. Copy what is to be changed. It returns an
 // error matching profinet.ErrMalformed for a nil document and for one
 // without device access points.
 func AnalyzeModels(doc *Document) ([]ModelReport, error) {
@@ -330,13 +372,7 @@ func AnalyzeModels(doc *Document) ([]ModelReport, error) {
 	}
 	ap := doc.ProfileBody.ApplicationProcess
 	const root = "ISO15745Profile/ProfileBody/ApplicationProcess"
-	modules := map[string]*ModuleItem{}
-	if ap.ModuleList != nil {
-		for _, mi := range ap.ModuleList.ModuleItems {
-			modules[collapseSpace(mi.ID)] = mi // the last of an ID, as in ToModel
-		}
-	}
-	a := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{}}
+	a := newAnalysis(doc)
 	var out []ModelReport
 	for _, dap := range ap.DeviceAccessPointList.DeviceAccessPointItems {
 		rep := ModelReport{DAP: dap.ID, Path: root + "/DeviceAccessPointList/DeviceAccessPointItem[" + pathID(dap.ID) + "]", Modules: []ModuleReport{}}
@@ -344,7 +380,7 @@ func AnalyzeModels(doc *Document) ([]ModelReport, error) {
 		// refused before a model takes it.
 		if um := dap.UseableModules; um != nil {
 			for _, ref := range um.ModuleItemRefs {
-				if mi := modules[collapseSpace(ref.ModuleItemTarget)]; mi != nil {
+				if mi := a.c.moduleByID(ref.ModuleItemTarget); mi != nil {
 					_, _ = a.module(mi)
 				}
 			}
@@ -358,7 +394,7 @@ func AnalyzeModels(doc *Document) ([]ModelReport, error) {
 			used := map[uint16]bool{}
 			for _, ref := range um.ModuleItemRefs {
 				mr := ModuleReport{Target: ref.ModuleItemTarget, Path: rep.Path + "/UseableModules/ModuleItemRef[" + pathID(ref.ModuleItemTarget) + "]"}
-				if mi := modules[collapseSpace(ref.ModuleItemTarget)]; mi == nil {
+				if mi := a.c.moduleByID(ref.ModuleItemTarget); mi == nil {
 					mr.ReferenceErr = malformed("ModuleItemRef %q: no such module", clip(ref.ModuleItemTarget))
 				} else {
 					mr.ModulePath = root + "/ModuleList/ModuleItem[" + pathID(mi.ID) + "]"
@@ -390,7 +426,7 @@ func AnalyzeModels(doc *Document) ([]ModelReport, error) {
 					mr.ReferenceErr, mr.ConfiguredSlots = err, nil
 				}
 				mr.ReferenceOutcome, mr.ReferenceError = outcomeOf(mr.ReferenceErr), errText(mr.ReferenceErr)
-				if mi := modules[collapseSpace(ref.ModuleItemTarget)]; mi != nil && mr.ReferenceErr == nil {
+				if mi := a.c.moduleByID(ref.ModuleItemTarget); mi != nil && mr.ReferenceErr == nil {
 					// The need of a configurable submodule: ToModel refuses
 					// it only where the module is plugged.
 					cm, err := a.module(mi)

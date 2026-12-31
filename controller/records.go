@@ -232,6 +232,11 @@ func (r *RecordClient) WriteMultiple(ctx context.Context, ar rpc.UUID, items []W
 		if !st.OK() {
 			return out, &pnio.StatusError{Op: "write multiple", Status: st}
 		}
+		// One result that refuses, for several items, is that of the whole
+		// write.
+		if len(out) == 1 && !out[0].OK() {
+			return out, &pnio.StatusError{Op: "write multiple", Status: out[0]}
+		}
 		return out, fmt.Errorf("controller: write multiple: %w: %d results for %d items", profinet.ErrMalformed, len(out), len(items))
 	}
 	return out, nil

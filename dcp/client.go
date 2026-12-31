@@ -424,7 +424,8 @@ func (c *Client) transact(ctx context.Context, dst ethernet.MAC, f *Frame) (Fram
 	f.FrameID = FrameIDGetSet
 	f.Type = TypeRequest
 	for attempt := 0; attempt <= c.opts.Retries; attempt++ {
-		if err := c.send(ctx, dst, f); err != nil {
+		// A port without room for the frame lost it, as the wire may.
+		if err := c.send(ctx, dst, f); err != nil && !errors.Is(err, profinet.ErrTimeout) {
 			return Frame{}, fmt.Errorf("dcp: %s %s: %w", f.Service, dst, err)
 		}
 		t := time.NewTimer(c.opts.Timeout)

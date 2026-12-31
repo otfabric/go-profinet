@@ -99,7 +99,8 @@ type SetContextStation interface {
 // requesters nor closing one. Identify and Get are answered as before.
 type SetGuard interface {
 	// RejectSets reports whether Set requests are refused now. It is
-	// called on the responder's Set goroutine, once per Set request.
+	// called on the responder's Set goroutine, before every block of a Set
+	// request but Control/Signal.
 	RejectSets() bool
 }
 

@@ -335,7 +335,8 @@ func (t *Transfer) Err() error {
 // The errors before the transmission are those of Send: one matching
 // profinet.ErrInvalidConfig for a varPart longer than 65535 octets,
 // profinet.ErrInvalidState after an earlier PDU timed out,
-// profinet.ErrClosed, the error of ctx, or that of the transmission.
+// profinet.ErrClosed, the error of ctx, or that of the transmission
+// (profinet.ErrResourceExhausted when the port had no room for the frame).
 func (e *Endpoint) Start(ctx context.Context, varPart []byte) (*Transfer, error) {
 	if len(varPart) > math.MaxUint16 {
 		return nil, varPartTooLong(len(varPart))
@@ -355,7 +356,7 @@ func (e *Endpoint) Start(ctx context.Context, varPart []byte) (*Transfer, error)
 		e.mu.Unlock()
 		e.giveBack(p.SendSeq, prevSend)
 		e.release()
-		return nil, fmt.Errorf("alarm: send: %w", err)
+		return nil, unsent(err)
 	}
 	e.sent.Add(1)
 	tr := &Transfer{done: make(chan struct{})}
@@ -377,6 +378,18 @@ func (e *Endpoint) Start(ctx context.Context, varPart []byte) (*Transfer, error)
 		close(tr.done)
 	}()
 	return tr, nil
+}
+
+// unsent is the error of a DATA PDU that never reached the wire. A port
+// without room for the frame says profinet.ErrTimeout; for an alarm that
+// is the peer that does not acknowledge, which ends the AR, so here it is
+// profinet.ErrResourceExhausted: the endpoint is as before, and the caller
+// may send again.
+func unsent(err error) error {
+	if errors.Is(err, profinet.ErrTimeout) {
+		return fmt.Errorf("alarm: not sent: %w: %v", profinet.ErrResourceExhausted, err)
+	}
+	return fmt.Errorf("alarm: send: %w", err)
 }
 
 // arm records that the DATA PDU seq awaits its acknowledgement; the
@@ -428,8 +441,11 @@ func (e *Endpoint) wait(ctx context.Context, p *PDU, acked, nacked chan struct{}
 				e.mu.Unlock()
 			}
 			if err := e.transmit(ctx, p); err != nil {
-				if !sent || ctx.Err() != nil {
-					return sent, fmt.Errorf("alarm: send: %w", err)
+				if !sent {
+					return false, unsent(err)
+				}
+				if ctx.Err() != nil {
+					return true, fmt.Errorf("alarm: send: %w", err)
 				}
 				// The PDU was on the wire before: this copy is lost like a
 				// dropped frame; the timer retransmits it.
@@ -689,7 +705,9 @@ func (m *Manager) run(ctx context.Context) {
 		m.mu.Unlock()
 		// The source reference names the sender's endpoint: a device sends
 		// the alarm PDUs of all its ARs from one address, and those of
-		// another AR are not this one's.
+		// another AR are not this one's. The check is go-profinet's own;
+		// p-net and the recorded alarm exchanges (testdata) carry the
+		// reference of the AlarmCR in every PDU.
 		if e == nil || (!e.cfg.RemoteMAC.IsZero() && f.Src != e.cfg.RemoteMAC) || p.Src != e.cfg.RemoteRef {
 			m.unknown.Add(1)
 			continue

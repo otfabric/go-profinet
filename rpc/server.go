@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -416,7 +417,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 				return
 			}
 			// A new call on this activity replaces the previous one.
-			*a = serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: hostOf(addr)}
+			*a = serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: sourceHost(addr)}
 		}
 	} else {
 		if len(s.acts) >= s.opts.MaxActivities && !s.evictLocked() {
@@ -425,7 +426,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 			s.control(addr, h, TypeReject, s.status(h, StatusServerTooBusy))
 			return
 		}
-		a = &serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: hostOf(addr)}
+		a = &serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: sourceHost(addr)}
 		s.acts[h.Activity] = a
 	}
 	a.addr = addr
@@ -452,10 +453,12 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 	a.asm = nil
 	reg, known := s.handlers[h.Iface]
 	if !known || h.IfaceVersion&0xFFFF != uint32(reg.major) {
+		resp := s.faultPackets(h, true, StatusUnknownIf)
+		a.state, a.resp = actDone, resp
 		s.mu.Unlock()
 		s.requests.Add(1)
 		s.rejected.Add(1)
-		s.finish(h, a, s.faultPackets(h, true, StatusUnknownIf))
+		s.reply(resp, addr)
 		return
 	}
 	// The call's context starts now: HandlerTimeout bounds its wait for a
@@ -529,9 +532,23 @@ func (s *Server) touch(a *serverActivity) {
 	a.touched = s.clock
 }
 
+// sourceHost is the source an activity counts for: the host, and for IPv6
+// its /64, of which one peer has every address.
+func sourceHost(a net.Addr) string {
+	h := hostOf(a)
+	if ip, err := netip.ParseAddr(h); err == nil && ip.Is6() && !ip.Is4In6() {
+		if p, err := ip.WithZone("").Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return h
+}
+
 // evictLocked removes an idle activity: of the address that holds most of
 // them, the one used longest ago. A peer that opens many activities so
-// loses its own, and not the response another peer may still ask for.
+// loses its own, and not the response another peer may still ask for. That
+// does not hold against a peer that forges source addresses: each counts
+// for one.
 func (s *Server) evictLocked() bool {
 	idle := map[string]int{}
 	for _, a := range s.acts {

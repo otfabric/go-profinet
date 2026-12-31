@@ -38,7 +38,8 @@ srv.Register(pnio.DeviceInterface, 1, rpc.HandlerFunc(func(ctx context.Context, 
   call is answered from the response cache (`ResponseTTL` 30 s).
 - `Workers` (8) handlers run at the same time; `MaxActivities` (64) bound
   the state the server keeps: a new activity takes the place of an idle one
-  of the host that has most, and is rejected with `StatusServerTooBusy`
+  of the source that has most (an IPv4 address or an IPv6 /64; not against a
+  peer that forges many addresses), and is rejected with `StatusServerTooBusy`
   when none is idle.
 - What the server answers by itself (WORKING, FACK, a cached response) is
   sent beside its receiver, at most 32 at a time: a socket that waits for

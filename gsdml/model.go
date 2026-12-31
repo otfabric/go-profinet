@@ -49,7 +49,7 @@ func DataItemSize(dataType, length string) (int, error) {
 	}
 	n, ok := dataTypeSizes[t]
 	if !ok {
-		return 0, fmt.Errorf("gsdml: %w: data type %q has no fixed size", profinet.ErrUnsupported, dataType)
+		return 0, fmt.Errorf("gsdml: %w: data type %q has no fixed size", profinet.ErrUnsupported, clip(dataType))
 	}
 	return n, nil
 }
@@ -95,6 +95,30 @@ type conv struct {
 	// modules are the modules converted so far: each is converted once,
 	// whatever number of references and device access points name it.
 	modules map[*ModuleItem]*convertedModule
+	// byID are the modules of the document by ID (moduleByID).
+	byID map[string]*ModuleItem
+}
+
+// afterModuleIndex, when a test set it, is called for each index of the
+// modules that is made.
+var afterModuleIndex func()
+
+// moduleByID returns the module with an ID, the last one of a repeated ID;
+// nil for none. The index is made once, whatever number of device access
+// points use it. IDs are xsd:token: compared after collapsing white space.
+func (c *conv) moduleByID(id string) *ModuleItem {
+	if c.byID == nil {
+		c.byID = map[string]*ModuleItem{}
+		if ml := c.doc.ProfileBody.ApplicationProcess.ModuleList; ml != nil {
+			for _, mi := range ml.ModuleItems {
+				c.byID[collapseSpace(mi.ID)] = mi
+			}
+		}
+		if afterModuleIndex != nil {
+			afterModuleIndex()
+		}
+	}
+	return c.byID[collapseSpace(id)]
 }
 
 // convertedModule is a module converted on its own, with the whole
@@ -216,7 +240,11 @@ func recordCount(subs []model.Submodule) int {
 // Configuration.Resolve convert them.
 func ToModel(doc *Document, dapID string) (*model.Device, error) {
 	c := newConv(doc)
-	m, dap, err := c.dapModel(dapID)
+	dap, err := c.dapItem(dapID)
+	if err != nil {
+		return nil, err
+	}
+	m, err := c.dapModel(dap)
 	if err != nil {
 		return nil, err
 	}
@@ -229,49 +257,61 @@ func malformed(format string, a ...any) error {
 }
 
 // dapModel is the first part of ToModel: the model of the device access
-// point dapID with its identity, capabilities and submodules, without the
+// point dap with its identity, capabilities and submodules, without the
 // modules it can use. It refuses a DAP whose configurable submodules a
 // configuration needs (requiredSubmodules).
-func (c *conv) dapModel(dapID string) (*model.Device, *DeviceAccessPointItem, error) {
-	m, dap, err := c.dapBase(dapID)
+func (c *conv) dapModel(dap *DeviceAccessPointItem) (*model.Device, error) {
+	m, err := c.dapBase(dap)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := requiredSubmodules(dap.UseableSubmodules, "DAP "+clip(dap.ID)); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return m, dap, nil
+	return m, nil
+}
+
+// dapItem returns the device access point dapID, the first one of a
+// repeated ID, or of all when dapID is empty.
+func (c *conv) dapItem(dapID string) (*DeviceAccessPointItem, error) {
+	if err := c.complete(); err != nil {
+		return nil, err
+	}
+	for _, d := range c.doc.ProfileBody.ApplicationProcess.DeviceAccessPointList.DeviceAccessPointItems {
+		if dapID == "" || d.ID == dapID {
+			return d, nil
+		}
+	}
+	return nil, fmt.Errorf("gsdml: device access point %q: %w", clip(dapID), profinet.ErrNotFound)
+}
+
+// complete refuses a document without what every model needs.
+func (c *conv) complete() error {
+	body := c.doc.ProfileBody
+	if body == nil || body.DeviceIdentity == nil || body.ApplicationProcess == nil {
+		return malformed("no ProfileBody, DeviceIdentity or ApplicationProcess")
+	}
+	if l := body.ApplicationProcess.DeviceAccessPointList; l == nil || len(l.DeviceAccessPointItems) == 0 {
+		return malformed("no device access point")
+	}
+	return nil
 }
 
 // dapBase is dapModel without the check of the DAP's configurable
 // submodules: what NewConfiguration starts from.
-func (c *conv) dapBase(dapID string) (*model.Device, *DeviceAccessPointItem, error) {
+func (c *conv) dapBase(dap *DeviceAccessPointItem) (*model.Device, error) {
+	if err := c.complete(); err != nil {
+		return nil, err
+	}
 	bad := malformed
 	doc := c.doc
-	if doc.ProfileBody == nil || doc.ProfileBody.DeviceIdentity == nil || doc.ProfileBody.ApplicationProcess == nil {
-		return nil, nil, bad("no ProfileBody, DeviceIdentity or ApplicationProcess")
-	}
-	ap := doc.ProfileBody.ApplicationProcess
-	if ap.DeviceAccessPointList == nil || len(ap.DeviceAccessPointList.DeviceAccessPointItems) == 0 {
-		return nil, nil, bad("no device access point")
-	}
-	var dap *DeviceAccessPointItem
-	for _, d := range ap.DeviceAccessPointList.DeviceAccessPointItems {
-		if dapID == "" || d.ID == dapID {
-			dap = d
-			break
-		}
-	}
-	if dap == nil {
-		return nil, nil, fmt.Errorf("gsdml: device access point %q: %w", dapID, profinet.ErrNotFound)
-	}
 	vid, err := ParseUint16(doc.ProfileBody.DeviceIdentity.VendorID)
 	if err != nil {
-		return nil, nil, bad("VendorID: %v", err)
+		return nil, bad("VendorID: %v", err)
 	}
 	did, err := ParseUint16(doc.ProfileBody.DeviceIdentity.DeviceID)
 	if err != nil {
-		return nil, nil, bad("DeviceID: %v", err)
+		return nil, bad("DeviceID: %v", err)
 	}
 	m := &model.Device{}
 	m.Identity.VendorID, m.Identity.DeviceID = vid, did
@@ -302,12 +342,12 @@ func (c *conv) dapBase(dapID string) (*model.Device, *DeviceAccessPointItem, err
 	// one (Validate reports it) leaves 0, a malformed one is refused.
 	if dap.ObjectUUIDLocalIndex != "" {
 		if m.Identity.Instance, err = ParseUint16(dap.ObjectUUIDLocalIndex); err != nil {
-			return nil, nil, bad("DAP %s ObjectUUID_LocalIndex %q", clip(dap.ID), clip(dap.ObjectUUIDLocalIndex))
+			return nil, bad("DAP %s ObjectUUID_LocalIndex %q", clip(dap.ID), clip(dap.ObjectUUIDLocalIndex))
 		}
 	}
 	if dap.MinDeviceInterval != "" {
 		if m.Capabilities.MinDeviceInterval, err = ParseUint16(dap.MinDeviceInterval); err != nil {
-			return nil, nil, bad("DAP %s MinDeviceInterval %q", clip(dap.ID), clip(dap.MinDeviceInterval))
+			return nil, bad("DAP %s MinDeviceInterval %q", clip(dap.ID), clip(dap.MinDeviceInterval))
 		}
 	}
 	m.Capabilities.MaxARs = 1
@@ -317,27 +357,27 @@ func (c *conv) dapBase(dapID string) (*model.Device, *DeviceAccessPointItem, err
 	}
 	lldp, err := parseBool(dap.LLDPNoDSupported, emptyIn(dap.empty, "LLDP_NoD_Supported"), false)
 	if err != nil {
-		return nil, nil, bad("DAP %s LLDP_NoD_Supported: %v", clip(dap.ID), err)
+		return nil, bad("DAP %s LLDP_NoD_Supported: %v", clip(dap.ID), err)
 	}
 	m.Capabilities.LLDP = lldp || m.Capabilities.ConformanceClass != "A"
 
 	dapIdent, err := ParseUint32(dap.ModuleIdentNumber)
 	if err != nil {
-		return nil, nil, bad("DAP %s ModuleIdentNumber: %v", dap.ID, err)
+		return nil, bad("DAP %s ModuleIdentNumber: %v", clip(dap.ID), err)
 	}
 	m.DAP = model.Module{Name: c.textOf(dap.ModuleInfo), IdentNumber: dapIdent}
 	if n := dapSubmodules(dap); n > maxModuleSubmodules {
-		return nil, nil, bad("DAP %s has %d submodules, more than the %d a C_SDU carries", clip(dap.ID), n, maxModuleSubmodules)
+		return nil, bad("DAP %s has %d submodules, more than the %d a C_SDU carries", clip(dap.ID), n, maxModuleSubmodules)
 	}
 	if dap.VirtualSubmoduleList != nil {
 		for _, vs := range dap.VirtualSubmoduleList.VirtualSubmoduleItems {
 			s, err := c.toSubmodule(vs, 1)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if s.API != model.API {
 				// The model serves the DAP's records at API 0 (model.API).
-				return nil, nil, fmt.Errorf("gsdml: %w: DAP %s submodule %s of API %#x: the model's DAP submodules are API 0", profinet.ErrUnsupported, clip(dap.ID), clip(vs.ID), s.API)
+				return nil, fmt.Errorf("gsdml: %w: DAP %s submodule %s of API %#x: the model's DAP submodules are API 0", profinet.ErrUnsupported, clip(dap.ID), clip(vs.ID), s.API)
 			}
 			m.DAP.Submodules = append(m.DAP.Submodules, s)
 		}
@@ -346,18 +386,18 @@ func (c *conv) dapBase(dapID string) (*model.Device, *DeviceAccessPointItem, err
 		for _, it := range sd.InterfaceSubmoduleItems {
 			s, err := c.systemSubmodule(it.TextID, it.subslotNumberOrDefault(), it.SubmoduleIdentNumber)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			m.DAP.Submodules = append(m.DAP.Submodules, s)
 			m.Capabilities.SupportedRTClasses = strings.FieldsFunc(it.SupportedRTClasses, func(r rune) bool { return r == ' ' || r == ';' })
 			if m.Capabilities.DCPHello, err = parseBool(it.DCPHelloSupported, emptyIn(it.empty, "DCP_HelloSupported"), false); err != nil {
-				return nil, nil, bad("DAP %s interface DCP_HelloSupported: %v", clip(dap.ID), err)
+				return nil, bad("DAP %s interface DCP_HelloSupported: %v", clip(dap.ID), err)
 			}
 			if ar := it.ApplicationRelations; ar != nil {
 				if ar.NumberOfAR != "" || emptyIn(ar.empty, "NumberOfAR") {
 					n, err := ParseUint16(ar.NumberOfAR)
 					if err != nil {
-						return nil, nil, bad("DAP %s NumberOfAR %q", clip(dap.ID), clip(ar.NumberOfAR))
+						return nil, bad("DAP %s NumberOfAR %q", clip(dap.ID), clip(ar.NumberOfAR))
 					}
 					if n > 0 { // 0 ARs leaves the one every device has
 						m.Capabilities.MaxARs = int(n)
@@ -369,7 +409,7 @@ func (c *conv) dapBase(dapID string) (*model.Device, *DeviceAccessPointItem, err
 						err = bad("DAP %s ReductionRatio %q", clip(dap.ID), clip(tp.ReductionRatio))
 					}
 					if err != nil {
-						return nil, nil, fmt.Errorf("gsdml: DAP %s ReductionRatio: %w", clip(dap.ID), err)
+						return nil, fmt.Errorf("gsdml: DAP %s ReductionRatio: %w", clip(dap.ID), err)
 					}
 					for _, v := range rr {
 						if v > math.MaxUint16 {
@@ -383,27 +423,19 @@ func (c *conv) dapBase(dapID string) (*model.Device, *DeviceAccessPointItem, err
 		for _, it := range sd.PortSubmoduleItems {
 			s, err := c.systemSubmodule(it.TextID, it.SubslotNumber, it.SubmoduleIdentNumber)
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			m.DAP.Submodules = append(m.DAP.Submodules, s)
 			m.Capabilities.Ports++
 		}
 	}
-	return m, dap, nil
+	return m, nil
 }
 
 // addModules is the second part of ToModel: the modules the device access
 // point can use, plugged in their slots and in the catalog.
 func (c *conv) addModules(m *model.Device, dap *DeviceAccessPointItem) (*model.Device, error) {
 	bad := malformed
-	ap := c.doc.ProfileBody.ApplicationProcess
-	modules := map[string]*ModuleItem{}
-	if ap.ModuleList != nil {
-		for _, mi := range ap.ModuleList.ModuleItems {
-			// IDs are xsd:token: compared after collapsing white space.
-			modules[collapseSpace(mi.ID)] = mi
-		}
-	}
 	// The records of the modules as they are plugged: a module in several
 	// slots shares its records in the model, and a device built from the
 	// model has them once per slot.
@@ -412,9 +444,9 @@ func (c *conv) addModules(m *model.Device, dap *DeviceAccessPointItem) (*model.D
 		used := map[uint16]bool{}
 		charged := map[*ModuleItem]bool{}
 		for _, r := range dap.UseableModules.ModuleItemRefs {
-			mi := modules[collapseSpace(r.ModuleItemTarget)]
+			mi := c.moduleByID(r.ModuleItemTarget)
 			if mi == nil {
-				return nil, bad("ModuleItemRef %q: no such module", r.ModuleItemTarget)
+				return nil, bad("ModuleItemRef %q: no such module", clip(r.ModuleItemTarget))
 			}
 			// A module several references name is converted once.
 			cm := c.module(mi)
@@ -534,11 +566,11 @@ func parseSoftwareRelease(s string) pnio.SoftwareRevision {
 func (c *conv) systemSubmodule(textID, subslot, ident string) (model.Submodule, error) {
 	ss, err := ParseUint16(subslot)
 	if err != nil {
-		return model.Submodule{}, fmt.Errorf("gsdml: %w: SubslotNumber %q", profinet.ErrMalformed, subslot)
+		return model.Submodule{}, fmt.Errorf("gsdml: %w: SubslotNumber %q", profinet.ErrMalformed, clip(subslot))
 	}
 	id, err := ParseUint32(ident)
 	if err != nil {
-		return model.Submodule{}, fmt.Errorf("gsdml: %w: SubmoduleIdentNumber %q", profinet.ErrMalformed, ident)
+		return model.Submodule{}, fmt.Errorf("gsdml: %w: SubmoduleIdentNumber %q", profinet.ErrMalformed, clip(ident))
 	}
 	return model.Submodule{Name: c.text(textID), IdentNumber: id, Subslot: ss}, nil
 }
@@ -546,7 +578,7 @@ func (c *conv) systemSubmodule(textID, subslot, ident string) (model.Submodule, 
 func (c *conv) toModule(mi *ModuleItem) (model.Module, error) {
 	id, err := ParseUint32(mi.ModuleIdentNumber)
 	if err != nil {
-		return model.Module{}, fmt.Errorf("gsdml: %w: module %s ModuleIdentNumber %q", profinet.ErrMalformed, mi.ID, mi.ModuleIdentNumber)
+		return model.Module{}, fmt.Errorf("gsdml: %w: module %s ModuleIdentNumber %q", profinet.ErrMalformed, clip(mi.ID), clip(mi.ModuleIdentNumber))
 	}
 	m := model.Module{Name: c.textOf(mi.ModuleInfo), IdentNumber: id}
 	if mi.VirtualSubmoduleList != nil {
@@ -629,7 +661,7 @@ func requiredSubmodules(us *UseableSubmodules, owner string) error {
 func (c *conv) toSubmodule(vs *VirtualSubmoduleItem, defSubslot uint16) (model.Submodule, error) {
 	id, err := ParseUint32(vs.SubmoduleIdentNumber)
 	if err != nil {
-		return model.Submodule{}, fmt.Errorf("gsdml: %w: submodule %s SubmoduleIdentNumber %q", profinet.ErrMalformed, vs.ID, vs.SubmoduleIdentNumber)
+		return model.Submodule{}, fmt.Errorf("gsdml: %w: submodule %s SubmoduleIdentNumber %q", profinet.ErrMalformed, clip(vs.ID), clip(vs.SubmoduleIdentNumber))
 	}
 	s := model.Submodule{Name: c.textOf(vs.ModuleInfo), IdentNumber: id, Subslot: defSubslot}
 	// API: the application process the submodule belongs to; absent is
@@ -649,19 +681,19 @@ func (c *conv) toSubmodule(vs *VirtualSubmoduleItem, defSubslot uint16) (model.S
 		}
 		first := l[0]
 		if first > math.MaxUint16 {
-			return model.Submodule{}, fmt.Errorf("gsdml: %w: submodule %s FixedInSubslots %q beyond the subslot range", profinet.ErrMalformed, vs.ID, vs.FixedInSubslots)
+			return model.Submodule{}, fmt.Errorf("gsdml: %w: submodule %s FixedInSubslots %q beyond the subslot range", profinet.ErrMalformed, clip(vs.ID), clip(vs.FixedInSubslots))
 		}
 		s.Subslot = uint16(first)
 	}
 	if io := vs.IOData; io != nil {
 		if io.Input != nil {
 			if s.InputLen, err = ioLength(io.Input.DataItems); err != nil {
-				return s, fmt.Errorf("submodule %s input: %w", vs.ID, err)
+				return s, fmt.Errorf("submodule %s input: %w", clip(vs.ID), err)
 			}
 		}
 		if io.Output != nil {
 			if s.OutputLen, err = ioLength(io.Output.DataItems); err != nil {
-				return s, fmt.Errorf("submodule %s output: %w", vs.ID, err)
+				return s, fmt.Errorf("submodule %s output: %w", clip(vs.ID), err)
 			}
 		}
 	}
@@ -669,7 +701,7 @@ func (c *conv) toSubmodule(vs *VirtualSubmoduleItem, defSubslot uint16) (model.S
 		for _, r := range rl.ParameterRecordDataItems {
 			rec, err := c.toRecord(r)
 			if err != nil {
-				return s, fmt.Errorf("submodule %s: %w", vs.ID, err)
+				return s, fmt.Errorf("submodule %s: %w", clip(vs.ID), err)
 			}
 			s.Records = append(s.Records, rec)
 		}
@@ -706,11 +738,11 @@ func within(off uint32, n, size int) bool {
 func (c *conv) toRecord(r *ParameterRecordDataItem) (model.Record, error) {
 	idx, err := ParseUint16(r.Index)
 	if err != nil || !pnio.Index(idx).IsSubmoduleRecordIndex() {
-		return model.Record{}, fmt.Errorf("gsdml: %w: record Index %q", profinet.ErrMalformed, r.Index)
+		return model.Record{}, fmt.Errorf("gsdml: %w: record Index %q", profinet.ErrMalformed, clip(r.Index))
 	}
 	n, err := ParseUint32(r.Length)
 	if err != nil || n > MaxRecordLength {
-		return model.Record{}, fmt.Errorf("gsdml: %w: record %d Length %q", profinet.ErrMalformed, idx, r.Length)
+		return model.Record{}, fmt.Errorf("gsdml: %w: record %d Length %q", profinet.ErrMalformed, idx, clip(r.Length))
 	}
 	if c.budget -= int(n); c.budget < 0 {
 		return model.Record{}, fmt.Errorf("gsdml: %w: parameter records of more than %d octets", profinet.ErrResourceExhausted, MaxModelRecordOctets)
@@ -749,7 +781,7 @@ func parseOctets(s string) ([]byte, error) {
 	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
 		v, err := parseUint(p, 8)
 		if err != nil || v > math.MaxUint8 {
-			return nil, fmt.Errorf("gsdml: %w: Const data %q", profinet.ErrMalformed, s)
+			return nil, fmt.Errorf("gsdml: %w: Const data %q", profinet.ErrMalformed, clip(s))
 		}
 		out = append(out, byte(v))
 	}
@@ -780,7 +812,7 @@ func applyRef(rec []byte, r *Ref) error { return putRef(rec, r, r.DefaultValue, 
 func putRef(rec []byte, r *Ref, value, what string) error {
 	off, err := ParseUint32(r.ByteOffset)
 	if err != nil {
-		return fmt.Errorf("gsdml: %w: Ref ByteOffset %q", profinet.ErrMalformed, r.ByteOffset)
+		return fmt.Errorf("gsdml: %w: Ref ByteOffset %q", profinet.ErrMalformed, clip(r.ByteOffset))
 	}
 	t := DataType(r.DataType)
 	if t == DataTypeBit || t == DataTypeBitArea {

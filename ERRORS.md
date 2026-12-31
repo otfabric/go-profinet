@@ -10,7 +10,7 @@ report the exact status.
 | Sentinel | Meaning |
 |----------|---------|
 | `profinet.ErrClosed` | the controller, device, client, port or mux was closed by the application |
-| `profinet.ErrTimeout` | the peer did not answer in time: a DCP request, an RPC call, an alarm acknowledgement, a consumer watchdog; or a raw Ethernet socket had no room for a frame (Linux, 100 ms at most) |
+| `profinet.ErrTimeout` | the peer did not answer in time: a DCP request, an RPC call, an alarm acknowledgement, a consumer watchdog; or a raw Ethernet socket had no room for a frame (Linux, 100 ms at most; from an alarm that was therefore not sent it is `ErrResourceExhausted`, since no peer was asked) |
 | `profinet.ErrMalformed` | input that cannot be decoded: a truncated or inconsistent frame, block or document |
 | `profinet.ErrUnsupported` | a service, option, block type or feature that is not provided (here or by the peer) |
 | `profinet.ErrInvalidConfig` | a configuration value a component cannot be built or used with |

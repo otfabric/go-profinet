@@ -334,7 +334,7 @@ PlugIdent is Plug for the module with ModuleIdentNumber ident. Two modules of th
 func (c *Configuration) Resolve() (*model.Device, error)
 ```
 
-Resolve returns the model of the configuration: the DAP's identity, capabilities and submodules as ToModel builds them, with the chosen configurable submodules after the DAP's (a configurable port counts in Capabilities.Ports); the plugged modules with their virtual submodules and then their configurable ones in subslot order; and as the Catalog, per module reference in file order, the module with its default submodules, less those whose default does not resolve. Without configurable submodules it is ToModel's model.
+Resolve returns the model of the configuration: the DAP's identity, capabilities and submodules as ToModel builds them, with the chosen configurable submodules after the DAP's (a configurable port counts in Capabilities.Ports); the plugged modules with their virtual submodules and then their configurable ones in subslot order; and as the Catalog, per module reference in file order, the module with its default submodules, less those whose default does not resolve; the entries of one module share its submodules and records. Without configurable submodules it is ToModel's model.
 
 It returns an error matching profinet.ErrInvalidConfig for a subslot that several submodules are used in by default and that no Select or ClearSubslot decided (the error names them), and for a model that model.Device.Validate refuses; a placed submodule's SubmoduleOption.Err; a module's ModuleOption.Err; and profinet.ErrResourceExhausted for parameter records of more than MaxModelRecordOctets in the plugged submodules.
 
@@ -591,9 +591,9 @@ AnalyzeModels converts every device access point of a document with ToModel and 
 
 Configurable submodules (UseableSubmodules) are not converted by ToModel, which refuses a required one of the DAP or of a plugged module and leaves a module only in the catalog that needs one out of the catalog. The report lists every one with why (ConfigurableSubmodules, OmitsSubmodules, ModuleReport.Omitted, OmitsModules), so that a converted DAP that leaves something out is told from one that describes all of it.
 
-It is a diagnostic: ToModel stays the conversion to use. A report's Outcome and Err are always ToModel's, and its Model is ToModel's, only for a DAP that converts, with one exception: the reports of one call keep at most 64 MiB of records and slot lists together. A module or a DAP beyond that is not converted and has the outcome resource\_exhausted, though ToModel may convert it.
+It is a diagnostic: ToModel stays the conversion to use. A report's Outcome and Err are always ToModel's, and its Model is ToModel's, only for a DAP that converts, with one exception: the reports of one call keep at most 64 MiB of records (64 octets each beside their data) and slot lists together. A module or a DAP beyond that is not converted and has the outcome resource\_exhausted, though ToModel may convert it.
 
-A module several references name is converted once, and the models share it. It returns an error matching profinet.ErrMalformed for a nil document and for one without device access points.
+A module several references name is converted once, and the models share it, as the reports share its ConfigurableSubmodules; the reports of a repeated DAP ID have one Model. Copy what is to be changed. It returns an error matching profinet.ErrMalformed for a nil document and for one without device access points.
 
 #### func (ModelReport) OmitsModules
 
@@ -787,6 +787,7 @@ type ParameterField struct {
 	// permitted values; with neither, the DataType alone limits the value
 	// (Siemens, GSDML Getting Started V1.10, 02/2024, section 15.2;
 	// Table D.31 of ISO 15745-4:2003/Amd 1:2006, Annex D).
+	// Fields that name one ValueItem share them: copy what is to be changed.
 	Values []ParameterValue `json:"values,omitempty"`
 	// Encodable reports whether Set can write the field: false for a
 	// DataType without a verified encoding (the _S, composite, time and
