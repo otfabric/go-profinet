@@ -138,7 +138,8 @@ type AgentOptions struct {
 	// LocalTimeout bounds the wait for Local; zero means
 	// DefaultLocalTimeout.
 	LocalTimeout time.Duration
-	// MaxNeighbors bounds the table; zero means 16.
+	// MaxNeighbors bounds the table; zero means 16. In a full table a new
+	// neighbor takes the place of the one heard from longest ago.
 	MaxNeighbors int
 	// OnChange is called after the neighbor table changed: a frame
 	// arrived (new or refreshed information), a neighbor expired or left
@@ -482,7 +483,15 @@ func (a *Agent) update(src ethernet.MAC, f Frame, now time.Time) {
 	n, ok := a.neighbors[k]
 	if !ok {
 		if len(a.neighbors) >= a.opts.MaxNeighbors {
-			return
+			// The one heard from longest ago makes room, whatever lifetime
+			// it announced.
+			oldest := ""
+			for id, o := range a.neighbors {
+				if oldest == "" || o.Updated.Before(a.neighbors[oldest].Updated) {
+					oldest = id
+				}
+			}
+			delete(a.neighbors, oldest)
 		}
 		n = &Neighbor{Index: a.nextIndexLocked(), Changed: now}
 		a.neighbors[k] = n
@@ -557,14 +566,14 @@ func (a *Agent) Neighbors() []Neighbor {
 	return out
 }
 
-// Alias returns the AliasName derived from the first neighbor, or "" when
-// there is none.
+// Alias returns the AliasName derived from the neighbor heard from most
+// recently (Latest), or "" when there is none.
 func (a *Agent) Alias() string {
-	ns := a.Neighbors()
-	if len(ns) == 0 {
+	n, ok := a.Latest()
+	if !ok {
 		return ""
 	}
-	return ns[0].Alias()
+	return n.Alias()
 }
 
 // ttl is the TTL of the frames the agent sends.

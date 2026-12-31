@@ -149,7 +149,7 @@ func TestTestRoundAlreadyAsked(t *testing.T) {
 	for _, short := range []time.Duration{0, 80 * time.Millisecond} {
 		p := quiet
 		p.TestShortInterval = short
-		e := &Entity{cfg: Config{Role: RoleManager, Profile: p}, testNow: make(chan struct{}, 1)}
+		e := &Entity{cfg: Config{Role: RoleManager, Profile: p}, acting: RoleManager, testNow: make(chan struct{}, 1)}
 		e.testNow <- struct{}{}
 		e.managerRecv(0, linkFrame(true))
 		if len(e.testNow) != 1 {

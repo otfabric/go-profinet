@@ -739,7 +739,8 @@ func (e *Entity) managerRecv(port int, f Frame) {
 		}
 		e.testsRecv.Add(1)
 		e.mu.Lock()
-		if f.Test.Transition != e.transitions {
+		if e.acting != RoleManager || f.Test.Transition != e.transitions {
+			// It gave way since the frame was taken for a manager's, or:
 			// Sent before the ring last opened: still on its way
 			// through a client's queues, it proves nothing about the
 			// ring now.
@@ -798,7 +799,7 @@ func (e *Entity) managerRecv(port int, f Frame) {
 		}
 		e.mu.Lock()
 		var opened bool
-		if !e.ringOpen {
+		if e.acting == RoleManager && !e.ringOpen {
 			e.ringOpen = true
 			e.transitions++
 			e.state = StateChkRO
@@ -829,6 +830,10 @@ func (e *Entity) additionalTest() bool {
 		return false
 	}
 	e.mu.Lock()
+	if e.acting != RoleManager {
+		e.mu.Unlock()
+		return true
+	}
 	if e.addTest {
 		e.mu.Unlock()
 		return true
@@ -880,6 +885,11 @@ func (e *Entity) clientRecv(port int, ef ethernet.Frame, f Frame) {
 	case f.Test != nil:
 		e.testsRecv.Add(1)
 		e.mu.Lock()
+		if e.acting != RoleClient {
+			// It manages the ring since the frame was taken for a client's.
+			e.mu.Unlock()
+			return
+		}
 		if e.cfg.Role == RoleAuto && Better(f.Test.Prio, f.Test.SA, e.cfg.Prio, e.cfg.MAC) {
 			// A better manager is there: keep giving way.
 			// It follows the best of them, or the one it hears when that

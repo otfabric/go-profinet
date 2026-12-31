@@ -75,11 +75,15 @@ type Port struct {
 	rpkt    uint8
 	rerr    error
 
-	// The write state, guarded by writeMu, with its callback.
-	writeMu sync.Mutex
-	writeFn func(fd uintptr) bool
-	wframe  []byte
-	werr    error
+	// The write state, held by who put a token in writeSem, with its
+	// callback. wtry makes it return with EAGAIN instead of waiting;
+	// stalled is set while the interface takes no frames.
+	writeSem chan struct{}
+	writeFn  func(fd uintptr) bool
+	wframe   []byte
+	werr     error
+	wtry     bool
+	stalled  bool
 
 	// The SIOCGIFFLAGS state of LinkUp, guarded by linkMu: struct ifreq
 	// (the name, then the flags, a short, in the union; 40 octets on
@@ -155,7 +159,9 @@ func Open(name string, opts Options) (*Port, error) {
 	if len(ifi.HardwareAddr) != 6 {
 		return nil, fmt.Errorf("afpacket: %w: interface %q is not Ethernet", profinet.ErrUnsupported, name)
 	}
-	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, int(htons(syscall.ETH_P_ALL)))
+	// Without a protocol the socket receives nothing until bind names the
+	// interface; with one it would receive from every interface meanwhile.
+	fd, err := syscall.Socket(syscall.AF_PACKET, syscall.SOCK_RAW|syscall.SOCK_NONBLOCK|syscall.SOCK_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
 			return nil, fmt.Errorf("afpacket: open %s: %w (needs CAP_NET_RAW)", name, err)
@@ -169,13 +175,13 @@ func Open(name string, opts Options) (*Port, error) {
 		}
 	}()
 	sa := &syscall.SockaddrLinklayer{Protocol: htons(syscall.ETH_P_ALL), Ifindex: ifi.Index}
-	if err := syscall.Bind(fd, sa); err != nil {
-		return nil, fmt.Errorf("afpacket: bind %s: %w", name, err)
-	}
 	if err := syscall.SetsockoptInt(fd, syscall.SOL_PACKET, packetAuxdata, 1); err != nil {
 		return nil, fmt.Errorf("afpacket: PACKET_AUXDATA: %w", err)
 	}
-	p := &Port{iface: ifi, mac: ethernet.MAC(ifi.HardwareAddr), closed: make(chan struct{})}
+	if err := syscall.Bind(fd, sa); err != nil {
+		return nil, fmt.Errorf("afpacket: bind %s: %w", name, err)
+	}
+	p := &Port{iface: ifi, mac: ethernet.MAC(ifi.HardwareAddr), closed: make(chan struct{}), writeSem: make(chan struct{}, 1)}
 	if !opts.NoAllMulticast {
 		if err := setMembership(fd, ifi.Index, syscall.PACKET_ADD_MEMBERSHIP, syscall.PACKET_MR_ALLMULTI, nil); err != nil {
 			return nil, fmt.Errorf("afpacket: all-multicast on %s: %w", name, err)
@@ -194,7 +200,9 @@ func Open(name string, opts Options) (*Port, error) {
 	}
 	p.writeFn = func(fd uintptr) bool {
 		_, p.werr = syscall.Write(int(fd), p.wframe)
-		return p.werr != syscall.EAGAIN
+		// EAGAIN waits for room in the send buffer, unless the caller
+		// does not wait.
+		return p.werr != syscall.EAGAIN || p.wtry
 	}
 	copy(p.ifr[:syscall.IFNAMSIZ-1], ifi.Name)
 	p.linkFn = func(fd uintptr) {
@@ -490,19 +498,36 @@ func (p *Port) WriteFrame(ctx context.Context, b []byte) error {
 	}
 	// The socket is bound to the interface: a plain write sends on it,
 	// without the address that sendto would convert (and allocate).
-	p.writeMu.Lock()
-	p.wframe = frame
-	err := p.raw.Write(p.writeFn)
-	if err == nil {
-		err = p.werr
+	select {
+	case p.writeSem <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.closed:
+		return fmt.Errorf("afpacket: %w", profinet.ErrClosed)
+	}
+	p.wframe, p.wtry = frame, true
+	err := p.write()
+	if errors.Is(err, syscall.EAGAIN) {
+		if !p.stalled {
+			err = p.writeWait(ctx)
+		}
+		p.stalled = err != nil
+	} else {
+		p.stalled = false
 	}
 	p.wframe = nil
-	p.writeMu.Unlock()
+	<-p.writeSem
 	if err != nil {
 		select {
 		case <-p.closed:
 			return fmt.Errorf("afpacket: %w", profinet.ErrClosed)
 		default:
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, syscall.EAGAIN) {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("afpacket: write %s: %w: the interface sends nothing", p.iface.Name, profinet.ErrTimeout)
 		}
 		if errors.Is(err, syscall.ENETDOWN) || errors.Is(err, syscall.ENXIO) {
 			return fmt.Errorf("afpacket: write %s: %w", p.iface.Name, profinet.ErrLinkDown)
@@ -510,6 +535,38 @@ func (p *Port) WriteFrame(ctx context.Context, b []byte) error {
 		return fmt.Errorf("afpacket: write %s: %w", p.iface.Name, err)
 	}
 	return nil
+}
+
+// maxWriteWait is how long WriteFrame waits for room in the send buffer
+// before it drops the frame.
+const maxWriteWait = 100 * time.Millisecond
+
+// write calls writeFn; the caller holds writeSem.
+func (p *Port) write() error {
+	if err := p.raw.Write(p.writeFn); err != nil {
+		return err
+	}
+	return p.werr
+}
+
+// writeWait writes the frame once the send buffer has room for it, within
+// maxWriteWait and ctx.
+func (p *Port) writeWait(ctx context.Context) error {
+	p.wtry = false
+	if err := p.file.SetWriteDeadline(time.Now().Add(maxWriteWait)); err != nil {
+		return err
+	}
+	ended := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		_ = p.file.SetWriteDeadline(time.Unix(1, 0))
+		close(ended)
+	})
+	err := p.write()
+	if !stop() {
+		<-ended
+	}
+	_ = p.file.SetWriteDeadline(time.Time{})
+	return err
 }
 
 // Close implements l2.Port. It is safe to call more than once and from

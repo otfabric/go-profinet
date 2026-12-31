@@ -51,9 +51,16 @@ const maxDisplayString = 255
 func displayString(s string) Value {
 	if len(s) > maxDisplayString {
 		s = s[:maxDisplayString]
-		for len(s) > 0 && !utf8.ValidString(s) {
-			s = s[:len(s)-1]
+		// The valid text it begins with, in one pass.
+		n := 0
+		for n < len(s) {
+			r, size := utf8.DecodeRuneInString(s[n:])
+			if r == utf8.RuneError && size <= 1 {
+				break
+			}
+			n += size
 		}
+		s = s[:n]
 	}
 	return String(s)
 }

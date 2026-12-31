@@ -384,18 +384,18 @@ func TestAgentTable(t *testing.T) {
 	}
 	peer.sendLLDP(t, mk("b", "port-002", 60))
 	peer.sendLLDP(t, mk("b", "port-001", 60))
-	peer.sendLLDP(t, mk("a", "port-009", 60)) // over the bound: dropped
+	peer.sendLLDP(t, mk("a", "port-009", 60)) // over the bound: for port-002, heard from longest ago
 	peer.sendRaw(t, []byte{0x02, 0x01})       // malformed
 	waitFor(t, "malformed", func() bool { return a.Malformed() == 1 })
 	ns := a.Neighbors()
-	if len(ns) != 2 || string(ns[0].Frame.PortID) != "port-001" || string(ns[1].Frame.PortID) != "port-002" {
+	if len(ns) != 2 || string(ns[0].Frame.PortID) != "port-009" || string(ns[1].Frame.PortID) != "port-001" {
 		t.Fatalf("neighbors %+v", ns)
 	}
 	// An update of a known neighbor is accepted at the bound.
 	peer.sendLLDP(t, mk("b", "port-001", 90))
-	waitFor(t, "update", func() bool { return a.Neighbors()[0].Frame.TTL == 90 })
+	waitFor(t, "update", func() bool { return a.Neighbors()[1].Frame.TTL == 90 })
 	// TTL 0 withdraws a neighbor, which frees a slot.
-	peer.sendLLDP(t, mk("b", "port-002", 0))
+	peer.sendLLDP(t, mk("a", "port-009", 0))
 	waitFor(t, "withdrawal", func() bool { return len(a.Neighbors()) == 1 })
 	peer.sendLLDP(t, mk("a", "port-009", 60))
 	waitFor(t, "new neighbor", func() bool { return len(a.Neighbors()) == 2 })
@@ -649,5 +649,27 @@ func TestAnnouncedTTL(t *testing.T) {
 		if got := announcedTTL(c.interval, c.factor); got != c.want {
 			t.Errorf("announcedTTL(%v, %d) = %d, want %d", c.interval, c.factor, got, c.want)
 		}
+	}
+}
+
+// TestFullTableTakesTheRealNeighbor: entries that announced a long
+// lifetime do not keep the neighbor that is there out of the table.
+func TestFullTableTakesTheRealNeighbor(t *testing.T) {
+	n := vnet.New(4)
+	defer func() { _ = n.Close() }()
+	a := newAgent(t, newNode(t, n, 1), AgentOptions{Interval: -1})
+	mk := func(chassis string, ttl uint16) Frame {
+		return Frame{ChassisSubtype: ChassisSubtypeLocal, ChassisID: []byte(chassis), PortSubtype: PortSubtypeLocal, PortID: []byte("port-001"), TTL: ttl}
+	}
+	now := time.Now()
+	for i := range 16 {
+		a.update(ethernet.MAC{2, 9}, mk(fmt.Sprintf("x%02d", i), 65535), now.Add(time.Duration(i)))
+	}
+	a.update(ethernet.MAC{2, 1}, mk("zz-plc", 20), now.Add(time.Second))
+	if l, ok := a.Latest(); !ok || string(l.Frame.ChassisID) != "zz-plc" || a.Alias() != "port-001.zz-plc" {
+		t.Fatalf("latest %s, alias %s", l.Frame.ChassisID, a.Alias())
+	}
+	if ns := a.Neighbors(); len(ns) != 16 || string(ns[0].Frame.ChassisID) != "x01" {
+		t.Fatalf("%d neighbors, first %s", len(ns), ns[0].Frame.ChassisID)
 	}
 }
