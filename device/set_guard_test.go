@@ -586,3 +586,156 @@ func TestOwedToTheNewOwner(t *testing.T) {
 	}
 	delete(d.diagOwed, k)
 }
+
+// TestRefusedAddressWithoutAStore: an address the application refuses is
+// not the device's.
+func TestRefusedAddressWithoutAStore(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil, func(c *Config) { c.ApplyIP = func(dcp.IPSuite, bool) error { return errors.New("refused") } })
+	was := d.IP()
+	if e := (station{d}).SetIP(suite("192.168.0.99"), true); e != dcp.BlockErrorSetNotPossible || d.IP() != was {
+		t.Errorf("%v, address %v", e, d.IP())
+	}
+	// Nor is what an AR writes that ended.
+	a := &ar{}
+	a.ended.Store(true)
+	if err := d.writeIM(context.Background(), a, func(m *IMData) { m.IM1.TagFunction = "x" }); !errors.Is(err, errAREnded) || d.im.IM1.TagFunction != "" {
+		t.Errorf("writeIM: %v", err)
+	}
+}
+
+// TestDiagnosisTurnFollowsTheOwner: a diagnosis that waited for the turn of
+// an AR takes that of the submodule's new owner.
+func TestDiagnosisTurnFollowsTheOwner(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil)
+	k := key{1, 1}
+	a, b := &ar{}, &ar{}
+	own := func(o *ar) {
+		d.imgMu.Lock()
+		defer d.imgMu.Unlock()
+		if o == nil {
+			delete(d.owner, k)
+			return
+		}
+		d.owner[k] = o
+	}
+	own(a)
+	defer own(nil)
+	turn := a.diagTurn()
+	turn <- struct{}{}
+	got := make(chan *ar, 1)
+	go func() {
+		o, unlock, err := d.lockDiag(context.Background(), k)
+		if err != nil {
+			t.Error(err)
+			got <- nil
+			return
+		}
+		unlock()
+		got <- o
+	}()
+	time.Sleep(20 * time.Millisecond) // it waits; if not yet, it finds b at once
+	own(b)
+	<-turn
+	if o := <-got; o != b {
+		t.Errorf("the turn of %p, want %p", o, b)
+	}
+	if len(turn) != 0 {
+		t.Error("the turn of the first AR is held")
+	}
+}
+
+// TestResetRecoversMRP: an MRP entity that does not start at a reset is
+// tried again.
+func TestResetRecoversMRP(t *testing.T) {
+	d, n := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient})
+	x := newPDevPeer(t, n, d)
+	// Nothing written: the entity goes on.
+	d.mu.Lock()
+	ent := d.mrpSt.ent
+	d.mu.Unlock()
+	d.resetMRP()
+	d.mu.Lock()
+	kept := d.mrpSt.ent == ent && ent != nil
+	d.mu.Unlock()
+	if !kept {
+		t.Error("a reset of nothing started another entity")
+	}
+	ring := pnio.PDInterfaceMrpDataAdjust{Role: pnio.MrpRoleManager, Domain: mrp.DefaultDomain, DomainName: "mrpdomain-1"}
+	if err := x.write(model.SubslotInterface, pnio.IndexPDInterfaceMrpDataAdjust, ring.Append(nil)); err != nil {
+		t.Fatal(err)
+	}
+	fails := 1
+	d.mrpMu.Lock()
+	d.mrpRetry = 10 * time.Millisecond
+	d.mrpNew = func(c mrp.Config) (*mrp.Entity, error) {
+		if fails > 0 {
+			fails--
+			return nil, errors.New("not now")
+		}
+		return mrp.New(c)
+	}
+	d.mrpMu.Unlock()
+	if e := (station{d}).ResetToFactory(dcp.ResetAllData); e != dcp.BlockErrorNone {
+		t.Fatal(e)
+	}
+	eventually(t, 5*time.Second, "the client", func() bool { st, ok := d.MRPStatus(); return ok && st.Role == mrp.RoleClient })
+}
+
+// TestMRPWritesOfAnEndedAR: an AR that ended writes no MRP record.
+func TestMRPWritesOfAnEndedAR(t *testing.T) {
+	d, _ := mrpRingDevice(t, &MRPConfig{Role: mrp.RoleClient})
+	a := &ar{typ: pnio.ARTypeIOSAR}
+	a.ended.Store(true)
+	ring := pnio.PDInterfaceMrpDataAdjust{Role: pnio.MrpRoleManager, Domain: mrp.DefaultDomain, DomainName: "mrpdomain-1"}
+	port := pnio.PDPortMrpData{Domain: mrp.DefaultDomain}
+	chk := pnio.PDInterfaceMrpDataCheck{Domain: mrp.DefaultDomain, Check: pnio.MrpCheckDomainUUID}
+	for _, w := range []struct {
+		subslot uint16
+		idx     pnio.Index
+		data    []byte
+	}{
+		{model.SubslotInterface, pnio.IndexPDInterfaceMrpDataAdjust, ring.Append(nil)},
+		{model.SubslotPort1, pnio.IndexPDPortMrpDataAdjust, port.Append(nil)},
+		{model.SubslotInterface, pnio.IndexPDInterfaceMrpDataCheck, chk.Append(nil)},
+	} {
+		if _, err := d.writeMRP(a, pnio.WriteReq{Subslot: w.subslot, Index: w.idx}, w.data); !errors.Is(err, errAREnded) {
+			t.Errorf("%s: %v", w.idx, err)
+		}
+	}
+}
+
+// TestWriteAfterAHandover: a submodule that passes to another controller
+// while the application decides about a write is not written.
+func TestWriteAfterAHandover(t *testing.T) {
+	n := newNet(t)
+	var d *Device
+	k := key{1, 1}
+	own := func(o *ar) (was *ar) {
+		d.imgMu.Lock()
+		defer d.imgMu.Unlock()
+		was = d.owner[k]
+		d.owner[k] = o
+		return was
+	}
+	var was *ar
+	d, _ = n.device(nil, func(c *Config) {
+		c.Authorize = func(_ context.Context, r Request) error {
+			if r.Op == OpWrite {
+				was = own(&ar{typ: pnio.ARTypeIOCARSingle})
+			}
+			return nil
+		}
+	})
+	p := n.peer(d, "192.168.0.2", true)
+	req := p.ioCAR()
+	if _, err := p.connect(req); err != nil {
+		t.Fatal(err)
+	}
+	err := p.rc.Write(context.Background(), req.AR.ARUUID, userRecord, []byte{1})
+	own(was)
+	if st, ok := errors.AsType[*pnio.StatusError](err); !ok || st.Status.Code1 == pnio.RWInvalidIndex {
+		t.Errorf("%v", err)
+	}
+}

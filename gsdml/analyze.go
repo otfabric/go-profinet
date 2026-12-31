@@ -324,6 +324,9 @@ func (a *analysis) convert(dap *DeviceAccessPointItem) (m *model.Device, dapErr,
 	if err := a.hold(0); err != nil {
 		return nil, nil, err
 	}
+	if err := a.c.complete(); err != nil {
+		return nil, err, err
+	}
 	a.c.budget = MaxModelRecordOctets
 	if m, err = a.c.dapModel(dap); err != nil {
 		return nil, err, err

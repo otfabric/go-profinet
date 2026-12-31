@@ -66,6 +66,52 @@ func TestAlarmAckWithoutRoom(t *testing.T) {
 	}
 }
 
+// TestAlarmAckEndsWithTheAR: an acknowledgement that waits for room waits no
+// longer than its AR and its controller.
+func TestAlarmAckEndsWithTheAR(t *testing.T) {
+	for _, end := range []string{"AR", "controller", "device"} {
+		t.Run(end, func(t *testing.T) {
+			n := newNet(t)
+			p := &fullPort{}
+			n.wrap = func(q l2.Port) l2.Port { p.Port = q; return p }
+			c, _ := n.controller()
+			n.wrap = nil
+			dev, _ := n.device(devIP)
+			cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), DataHoldFactor: 100, RTATimeoutFactor: 100})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitState(t, cd, StateRunning, 10*time.Second)
+			eventually(t, 5*time.Second, "device AR in Data", func() bool {
+				ars := dev.ARs()
+				return len(ars) == 1 && ars[0].State == device.ARStateData
+			})
+			cd.mu.Lock()
+			a := cd.ar
+			cd.mu.Unlock()
+			const many = 1 << 30
+			p.full.Store(many)
+			an := pnio.AlarmNotification{Type: pnio.AlarmProcess, Slot: 1, Subslot: 1}
+			done := make(chan struct{})
+			go func() { defer close(done); cd.alarmData(a, false, an.Append(nil)) }()
+			eventually(t, 5*time.Second, "a refused acknowledgement", func() bool { return p.full.Load() < many })
+			start := time.Now()
+			switch end {
+			case "AR":
+				a.fail(errors.New("ended by the test"))
+			case "controller":
+				c.cancel()
+			case "device":
+				_ = cd.Close()
+			}
+			<-done
+			if d := time.Since(start); d > 5*time.Second {
+				t.Errorf("the acknowledgement ended after %s", d)
+			}
+		})
+	}
+}
+
 // TestWriteMultipleLosesTheAR: a device that no longer knows the AR may say
 // so in the one result of the whole write only.
 func TestWriteMultipleLosesTheAR(t *testing.T) {

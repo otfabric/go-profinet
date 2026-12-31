@@ -143,6 +143,28 @@ func TestWritesOfAnEndedAR(t *testing.T) {
 	if _, err := d.writeSNMPRecord(context.Background(), a, pnio.WriteReq{Subslot: model.SubslotInterface, Index: pnio.IndexCIMSNMPAdjust}, snmpAdjust(pnio.SNMPDisabled, "", "")); !errors.Is(err, errAREnded) {
 		t.Errorf("writeSNMPRecord: %v", err)
 	}
+	port := func(b []byte) pnio.RawBlock {
+		blk, _, err := pnio.ReadBlock(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blk
+	}
+	q := pnio.WriteReq{Subslot: model.SubslotPort1}
+	if err := d.writeCheck(a, q, port(check(model.SubslotPort1, pnio.CheckPeer{PortID: "port-001", ChassisID: "x"}))); !errors.Is(err, errAREnded) {
+		t.Errorf("writeCheck: %v", err)
+	}
+	adj := pnio.PDPortDataAdjust{Subslot: model.SubslotPort1, HasDCPBoundary: true, DCPBoundary: pnio.DCPBoundaryIdentify}
+	if err := d.writeAdjust(a, q, port(adj.Append(nil))); !errors.Is(err, errAREnded) {
+		t.Errorf("writeAdjust: %v", err)
+	}
+	ifa := pnio.PDInterfaceAdjust{}
+	if err := d.writeInterfaceAdjust(a, port(ifa.Append(nil))); !errors.Is(err, errAREnded) {
+		t.Errorf("writeInterfaceAdjust: %v", err)
+	}
+	if len(d.pd.checks)+len(d.pd.adjusts) != 0 || d.pd.ifAdjust != nil {
+		t.Errorf("written: %+v", d.pd)
+	}
 	if st := asStatus(errAREnded, true); st.Code1 != pnio.RWStateConflict {
 		t.Errorf("status %v", st)
 	}

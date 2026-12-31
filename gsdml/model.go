@@ -298,11 +298,8 @@ func (c *conv) complete() error {
 }
 
 // dapBase is dapModel without the check of the DAP's configurable
-// submodules: what NewConfiguration starts from.
+// submodules: what NewConfiguration starts from. The document is complete.
 func (c *conv) dapBase(dap *DeviceAccessPointItem) (*model.Device, error) {
-	if err := c.complete(); err != nil {
-		return nil, err
-	}
 	bad := malformed
 	doc := c.doc
 	vid, err := ParseUint16(doc.ProfileBody.DeviceIdentity.VendorID)

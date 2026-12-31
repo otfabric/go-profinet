@@ -174,6 +174,10 @@ func TestAnalyzeModelsLimit(t *testing.T) {
 	if m, dapErr, err := a.model("D1"); m != nil || dapErr != nil || !errors.Is(err, profinet.ErrResourceExhausted) {
 		t.Fatalf("the next model: %v %v", dapErr, err)
 	}
+	// Nothing is converted for a module that comes after.
+	if m, err := a.module(&ModuleItem{ID: "N"}); !errors.Is(err, profinet.ErrResourceExhausted) || m == nil {
+		t.Fatalf("the next module: %v", err)
+	}
 	b := newAnalysis(doc)
 	b.held = maxAnalyzedOctets - 9 - recordHeld
 	m, err := b.module(mi)
@@ -590,5 +594,73 @@ func TestValueCost(t *testing.T) {
 		if used := maxValueChecks - s.left; used != n*1001 {
 			t.Fatalf("%d kinds of field: %d", n, used)
 		}
+	}
+}
+
+// TestAnalyzeModelsSlotsHeld: the slots of the references count too: a
+// document of many of them is reported as beyond the limit.
+func TestAnalyzeModelsSlotsHeld(t *testing.T) {
+	const daps = 1100
+	doc, _ := limitDoc{dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..4096"/>`, modules: moduleXML("M", 5, "", "")}.parse(t)
+	dl := doc.ProfileBody.ApplicationProcess.DeviceAccessPointList
+	for i := range daps {
+		d := *dl.DeviceAccessPointItems[0]
+		d.ID = fmt.Sprint("E", i)
+		dl.DeviceAccessPointItems = append(dl.DeviceAccessPointItems, &d)
+	}
+	reps := must[[]ModelReport](t)(AnalyzeModels(doc))
+	last := reps[len(reps)-1]
+	if first := reps[0]; first.Outcome != OutcomeConverted || len(first.Modules[0].ConfiguredSlots) != 4096 {
+		t.Errorf("the first report: %s, %d slots", first.Outcome, len(first.Modules[0].ConfiguredSlots))
+	}
+	if last.Outcome != OutcomeResourceExhausted || last.Modules[0].ReferenceOutcome != OutcomeResourceExhausted || last.Modules[0].ConfiguredSlots != nil {
+		t.Errorf("the last report: %s, reference %s, %d slots", last.Outcome, last.Modules[0].ReferenceOutcome, len(last.Modules[0].ConfiguredSlots))
+	}
+}
+
+// TestAnalyzeModelsIncomplete: what every model needs is missing for each.
+func TestAnalyzeModelsIncomplete(t *testing.T) {
+	doc, _ := limitDoc{daps: 2}.parse(t)
+	doc.ProfileBody.DeviceIdentity = nil
+	for _, r := range must[[]ModelReport](t)(AnalyzeModels(doc)) {
+		if r.Outcome != OutcomeMalformed {
+			t.Errorf("%s: %s", r.DAP, r.Outcome)
+		}
+	}
+}
+
+// TestConfigurationRecordOctets: the records of the modules a configuration
+// offers are bounded together.
+func TestConfigurationRecordOctets(t *testing.T) {
+	var refs, mods strings.Builder
+	for i := range MaxModelRecordOctets/65535 + 1 {
+		fmt.Fprintf(&refs, `<ModuleItemRef ModuleItemTarget="M%d" AllowedInSlots="1"/>`, i)
+		mods.WriteString(moduleXML(fmt.Sprintf("M%d", i), 10+i, bigRecord, ""))
+	}
+	doc, _ := limitDoc{dapRefs: refs.String(), modules: mods.String()}.parse(t)
+	if _, err := NewConfiguration(doc, ""); !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestPlanRecordOctets: the octets of a plan are bounded for a model that
+// is not ToModel's.
+func TestPlanRecordOctets(t *testing.T) {
+	doc, _ := limitDoc{dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1"/>`, modules: moduleXML("M", 5, bigRecord, "")}.parse(t)
+	m := must[*model.Device](t)(ToModel(doc, ""))
+	for n := range uint16(MaxModelRecordOctets/65535 + 1) {
+		s := m.Slots[0]
+		s.Number = n + 2
+		m.Slots = append(m.Slots, s)
+	}
+	if _, err := PlanParameters(doc, m, PlanOptions{Defaults: true}); !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestAssignedNoNumber: a value that is no number is none of the set's.
+func TestAssignedNoNumber(t *testing.T) {
+	if (&valueSet{}).assigned(&ParameterField{DataType: DataTypeUnsigned8}, "x") {
+		t.Error("assigned")
 	}
 }

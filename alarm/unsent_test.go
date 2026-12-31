@@ -19,11 +19,18 @@ import (
 type fullPort struct {
 	l2.Port
 	full atomic.Int32
+	// cancel, when set, ends the context at the second frame.
+	cancel context.CancelFunc
+	sent   atomic.Int32
 }
 
 func (p *fullPort) WriteFrame(ctx context.Context, b []byte) error {
 	if p.full.Add(-1) >= 0 {
 		return profinet.ErrTimeout
+	}
+	if p.cancel != nil && p.sent.Add(1) > 1 {
+		p.cancel()
+		return ctx.Err()
 	}
 	return p.Port.WriteFrame(ctx, b)
 }
@@ -80,4 +87,16 @@ func TestUnsentIsNotUnacknowledged(t *testing.T) {
 		}
 	}
 	waitFor(t, "delivery", func() bool { return len(b.received()) == 2 })
+	// A retransmission whose context ended: the PDU stays pending.
+	b.ep.SetLinkUp(false)
+	cctx, cancel := context.WithCancel(ctx)
+	p.cancel = cancel
+	if err := ea.Send(cctx, []byte("x")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled: %v", err)
+	}
+	ea.mu.Lock()
+	defer ea.mu.Unlock()
+	if ea.pending == nil || ea.failed != nil {
+		t.Errorf("pending %v, failed %v", ea.pending, ea.failed)
+	}
 }
