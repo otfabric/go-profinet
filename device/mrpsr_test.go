@@ -3,6 +3,7 @@
 package device
 
 import (
+	"context"
 	"fmt"
 	"net/netip"
 	"sync"
@@ -422,4 +423,23 @@ func TestSRPrimaryLeaves(t *testing.T) {
 	if timer.Stop() {
 		t.Fatal("hold timer still running after the set's last AR left")
 	}
+}
+
+// TestWriteThroughABackupAR: the backup AR of a system redundancy set
+// writes no record; the primary does.
+func TestWriteThroughABackupAR(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil, func(c *Config) { c.SystemRedundancy = &SRConfig{} })
+	p := n.peer(d, "192.168.0.2", true)
+	req := p.srConnect(1, 200)
+	p.establish(req) // no primary was requested: a backup
+	x := &pdevPeer{t: t, p: p, ar: req.AR.ARUUID}
+	im := pnio.IM1{TagFunction: "pump"}
+	wantStatus(t, x.write(1, pnio.IndexIM1, im.Append(nil)), 0xCC, 1)
+	prov := p.output(req.AR.ARUUID)
+	prov.SetDataStatus(rt.DefaultDataStatus)
+	prov.Tick(context.Background())
+	eventually(t, 5*time.Second, "a write through the primary", func() bool {
+		return x.write(1, pnio.IndexIM1, im.Append(nil)) == nil
+	})
 }

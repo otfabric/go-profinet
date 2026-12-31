@@ -87,6 +87,9 @@ Organizationally unique identifiers.
 ```go
 type Agent struct {
 
+	// frames counts the frames taken. The neighbors are ordered by it and
+	// not by the clock, which may stand still between two frames.
+
 	// lastIndex is the Index of the newest neighbor.
 
 	// silent stops the transmission (SetTransmit).

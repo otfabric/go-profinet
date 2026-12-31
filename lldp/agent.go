@@ -100,6 +100,12 @@ type Neighbor struct {
 	Changed time.Time `json:"changed"`
 }
 
+// entry is a neighbor in the agent's table.
+type entry struct {
+	Neighbor
+	heard uint64 // the number of its last frame, from 1
+}
+
 // Alias returns the PROFINET AliasName of the device connected to this
 // neighbor: the neighbor's port ID, followed by "." and its chassis ID
 // unless the port ID already carries the station name.
@@ -176,7 +182,10 @@ type Agent struct {
 	opts AgentOptions
 
 	mu        sync.Mutex
-	neighbors map[string]*Neighbor
+	neighbors map[string]*entry
+	// frames counts the frames taken. The neighbors are ordered by it and
+	// not by the clock, which may stand still between two frames.
+	frames uint64
 	// lastIndex is the Index of the newest neighbor.
 	lastIndex uint32
 
@@ -229,7 +238,7 @@ func NewAgent(mux *l2.Mux, opts AgentOptions) (*Agent, error) {
 	var lane *logx.Lane
 	lane, opts.Logger = logx.Owned(opts.Logger)
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{mux: mux, sub: sub, opts: opts, neighbors: map[string]*Neighbor{}, cancel: cancel, lane: lane, lexec: guard.NewExec()}
+	a := &Agent{mux: mux, sub: sub, opts: opts, neighbors: map[string]*entry{}, cancel: cancel, lane: lane, lexec: guard.NewExec()}
 	if opts.OnChange != nil {
 		// One pending call at most: the changes made while OnChange runs
 		// are reported by one more call.
@@ -310,18 +319,17 @@ func (a *Agent) Transmitting() bool { return !a.silent.Load() }
 func (a *Agent) Latest() (Neighbor, bool) {
 	a.mu.Lock()
 	expired := a.expireLocked(time.Now())
-	var best Neighbor
-	found := false
+	var best entry
 	for _, n := range a.neighbors {
-		if !found || n.Updated.After(best.Updated) {
-			best, found = *n, true
+		if n.heard > best.heard {
+			best = *n
 		}
 	}
 	a.mu.Unlock()
 	if expired > 0 {
 		a.changed()
 	}
-	return best, found
+	return best.Neighbor, best.heard > 0
 }
 
 // Close stops the agent's periodic transmission and its reception. It is
@@ -487,17 +495,19 @@ func (a *Agent) update(src ethernet.MAC, f Frame, now time.Time) {
 			// it announced.
 			oldest := ""
 			for id, o := range a.neighbors {
-				if oldest == "" || o.Updated.Before(a.neighbors[oldest].Updated) {
+				if oldest == "" || o.heard < a.neighbors[oldest].heard {
 					oldest = id
 				}
 			}
 			delete(a.neighbors, oldest)
 		}
-		n = &Neighbor{Index: a.nextIndexLocked(), Changed: now}
+		n = &entry{Neighbor: Neighbor{Index: a.nextIndexLocked(), Changed: now}}
 		a.neighbors[k] = n
 	} else if !sameInfo(&n.Frame, &f) || n.MAC != src {
 		n.Changed = now
 	}
+	a.frames++
+	n.heard = a.frames
 	n.MAC, n.Frame, n.Updated = src, f, now
 	n.Expires = now.Add(time.Duration(f.TTL) * time.Second)
 }
@@ -551,7 +561,7 @@ func (a *Agent) Neighbors() []Neighbor {
 	expired := a.expireLocked(time.Now())
 	out := make([]Neighbor, 0, len(a.neighbors))
 	for _, n := range a.neighbors {
-		out = append(out, *n)
+		out = append(out, n.Neighbor)
 	}
 	a.mu.Unlock()
 	if expired > 0 {

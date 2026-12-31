@@ -112,7 +112,7 @@ func TestAlarmsAndDiagnosis(t *testing.T) {
 
 func TestRecordServices(t *testing.T) {
 	e := newEnv(t, 3)
-	_, _, cd := running(t, e, "dut", "192.168.0.10", controller.DeviceConfig{})
+	_, _, cd := running(t, e, "dut", "192.168.0.10", controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	ctx := context.Background()
 	var se *pnio.StatusError
 	// Unknown index, slot, write length, read-only I&M0.

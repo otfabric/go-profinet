@@ -27,14 +27,22 @@ func allocates(fn func()) uint64 {
 	return least
 }
 
-// inTime runs fn, which takes well under a second in proportion to its
-// input and minutes in proportion to the square of it.
-func inTime(t *testing.T, fn func()) {
+// within fails t when fn takes more than factor times as long as base: the
+// shortest of three runs of each, in turns. When all is well both take
+// about as long, so that a busy or throttled processor slows both alike.
+func within(t *testing.T, factor int, base, fn func()) {
 	t.Helper()
-	start := time.Now()
-	fn()
-	if d := time.Since(start); d > 10*time.Second {
-		t.Errorf("took %s", d)
+	took := func(f func()) time.Duration {
+		start := time.Now()
+		f()
+		return time.Since(start)
+	}
+	b, d := took(base), took(fn)
+	for range 2 {
+		b, d = min(b, took(base)), min(d, took(fn))
+	}
+	if d > time.Duration(factor)*b {
+		t.Errorf("took %s, more than %d times the %s to compare with", d, factor, b)
 	}
 }
 
@@ -63,17 +71,25 @@ func TestParseNodeWork(t *testing.T) {
 			t.Errorf("%s: %d octets for a document of %d, limit %d", name, got, len(doc), limit)
 		}
 	}
-	var b strings.Builder
-	b.WriteString("<a")
-	for i := range 200000 {
-		fmt.Fprintf(&b, ` a%d=""`, i)
-	}
-	b.WriteString("/>")
-	inTime(t, func() {
-		if got := len(parsed(t, b.String()).Attrs); got != 200000 {
-			t.Errorf("%d attributes", got)
+	// One element with sixteen times the attributes of sixteen others: about
+	// the same work, and sixteen times as much when each attribute is
+	// compared with all others.
+	attributes := func(times, n int) func() {
+		var b strings.Builder
+		b.WriteString("<a")
+		for i := range n {
+			fmt.Fprintf(&b, ` a%d=""`, i)
 		}
-	})
+		b.WriteString("/>")
+		return func() {
+			for range times {
+				if got := len(parsed(t, b.String()).Attrs); got != n {
+					t.Errorf("%d attributes", got)
+				}
+			}
+		}
+	}
+	within(t, 8, attributes(16, 5000), attributes(1, 80000))
 }
 
 // TestParseNodeText: comments and processing instructions do not split
@@ -152,13 +168,15 @@ func TestManyLikeElements(t *testing.T) {
 // TestNumberLimits: the time for a number is in proportion to its digits,
 // and what is kept of it to its text.
 func TestNumberLimits(t *testing.T) {
-	long := strings.Repeat("1", 8<<20)
-	inTime(t, func() {
-		if err := checkInteger(bUnsignedShort, long); err == nil {
-			t.Error("accepted")
-		}
+	// The range takes no longer to check than the digits do.
+	long := strings.Repeat("1", 2<<20)
+	within(t, 8, func() {
 		if err := checkInteger(bInteger, long); err != nil {
 			t.Error("an integer without bounds was refused")
+		}
+	}, func() {
+		if err := checkInteger(bUnsignedShort, long); err == nil {
+			t.Error("accepted")
 		}
 	})
 	for _, n := range []int{maxDigits, maxDigits + 1} {

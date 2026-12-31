@@ -673,3 +673,31 @@ func TestFullTableTakesTheRealNeighbor(t *testing.T) {
 		t.Fatalf("%d neighbors, first %s", len(ns), ns[0].Frame.ChassisID)
 	}
 }
+
+// TestNeighborOrderWithinOneClockStep: which neighbor was heard from last,
+// and which longest ago, follows the frames and not the clock, which may
+// not have moved between them.
+func TestNeighborOrderWithinOneClockStep(t *testing.T) {
+	n := vnet.New(4)
+	defer func() { _ = n.Close() }()
+	a := newAgent(t, newNode(t, n, 1), AgentOptions{Interval: -1, MaxNeighbors: 4})
+	now := time.Now()
+	hear := func(i int) {
+		a.update(ethernet.MAC{2, byte(i)}, Frame{ChassisID: fmt.Appendf(nil, "x%02d", i), PortID: []byte("p"), TTL: 60}, now)
+	}
+	for i := range 30 {
+		hear(i)
+		if l, ok := a.Latest(); !ok || string(l.Frame.ChassisID) != fmt.Sprintf("x%02d", i) {
+			t.Fatalf("after x%02d: latest %q", i, l.Frame.ChassisID)
+		}
+		if ns := a.Neighbors(); string(ns[0].Frame.ChassisID) != fmt.Sprintf("x%02d", max(0, i-3)) {
+			t.Fatalf("after x%02d: oldest %q", i, ns[0].Frame.ChassisID)
+		}
+	}
+	// A known neighbor heard again is the latest, and not the next to go.
+	hear(26)
+	hear(30)
+	if ns := a.Neighbors(); len(ns) != 4 || string(ns[0].Frame.ChassisID) != "x26" || string(ns[1].Frame.ChassisID) != "x28" {
+		t.Fatalf("neighbors %+v", ns)
+	}
+}

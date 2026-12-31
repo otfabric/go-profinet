@@ -383,8 +383,24 @@ func (p *peer) establish(req *pnio.ConnectRequest) *pnio.ConnectResponse {
 	if err := p.prmEnd(req); err != nil {
 		p.t.Fatal(err)
 	}
-	waitAR(p.t, p.d, req.AR.ARUUID, ARStateData)
+	p.waitData(req)
 	return resp
+}
+
+// waitData waits for the AR in Data. Meanwhile the peer sends its outputs
+// again and again, as a controller does each cycle: a single frame may meet
+// a port that does not forward yet (an MRP client's second ring port).
+func (p *peer) waitData(req *pnio.ConnectRequest) {
+	p.t.Helper()
+	eventually(p.t, 5*time.Second, "AR in Data", func() bool {
+		st, ok := arState(p.d, req.AR.ARUUID)
+		if ok && st == ARStateWaitData && !p.noOutputs.Load() {
+			if prov := p.output(req.AR.ARUUID); prov != nil {
+				prov.Tick(context.Background())
+			}
+		}
+		return ok && st == ARStateData
+	})
 }
 
 func arState(d *Device, u rpc.UUID) (ARState, bool) {

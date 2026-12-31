@@ -68,7 +68,8 @@ upgrade.
 - **LLDP:** in a full neighbor table a new neighbor takes the place of the one
   heard from longest ago; before, it was not learned. `Agent.Alias`, and with
   it the device's DCP alias, is that of the neighbor heard from most recently;
-  before, of the first by chassis ID.
+  before, of the first by chassis ID. `Agent.Latest` follows the order of the
+  frames also when two arrive within one step of the system clock.
 - **AF_PACKET:** a write waits for room at most 100 ms, within its context,
   and then fails with `ErrTimeout`. An alarm or an AlarmAck that finds no
   room goes again, as often and as far apart as a retransmission; an alarm
