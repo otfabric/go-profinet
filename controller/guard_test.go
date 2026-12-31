@@ -122,6 +122,10 @@ func TestCloseFromOnState(t *testing.T) {
 	}
 }
 
+// appHoldOnAlarm is an OnAlarm that does not return before gate closes.
+// Its name tells its goroutine from those the test itself starts.
+func appHoldOnAlarm(gate <-chan struct{}) { <-gate }
+
 // TestCloseAbandonsOnAlarm (C1, C11): Controller.Close returns within its
 // bound while OnAlarm blocks on the device's notification goroutine; the
 // callback is then the only goroutine left, counted as abandoned.
@@ -138,7 +142,7 @@ func TestCloseAbandonsOnAlarm(t *testing.T) {
 		cd, err = c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(),
 			OnAlarm: func(AlarmEvent) {
 				once.Do(func() { close(entered) })
-				<-gate
+				appHoldOnAlarm(gate)
 			}})
 		if err != nil {
 			t.Fatal(err)
@@ -174,7 +178,7 @@ func TestCloseAbandonsOnAlarm(t *testing.T) {
 			t.Fatalf("notifications %+v", s)
 		}
 	})
-	isCallback := func(g leakcheck.Goroutine) bool { return strings.Contains(g.Stack, "TestCloseAbandonsOnAlarm") }
+	isCallback := func(g leakcheck.Goroutine) bool { return strings.Contains(g.Stack, "controller.appHoldOnAlarm") }
 	leaked, callbacks := leakcheck.Abandoned(before, leakcheck.Grace, isCallback)
 	if len(leaked) != 0 || len(callbacks) != 1 {
 		close(gate)

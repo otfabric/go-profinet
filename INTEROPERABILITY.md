@@ -130,7 +130,8 @@ either cannot decode, or that tshark warns about, fails the test unless it
 is an attributed deviation of the peer.
 
 The Interop workflow builds the images of the profinet-interop release
-`INTEROP_REF` names (v0.20.4). The counts below are the matrix published
+`INTEROP_REF` names (v0.20.5, with profinet-py 0.6.8 and
+microchip-ung/mrp `9ceb7fe`). The counts below are the matrix published
 in profinet-interop v0.20.4: 48 test runs of go-profinet v0.34.1 (54eaa9c)
 with the images of profinet-interop v0.20.3 (pnio-rs v0.2.1), Interop run
 49230100233 and Kernel MRP run 49230104713, generated 2026-12-14. They

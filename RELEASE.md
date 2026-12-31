@@ -26,8 +26,9 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
-## Unreleased
+## v0.35.0
 
+**Date:** 2026-12-31
 **Previous release:** v0.34.2
 
 ## Summary
@@ -73,6 +74,19 @@ arrives. New API only; a goroutine leak in `AddDevice` is fixed.
 - An input frame that was being handled while the controller's AR ended could
   make the inputs' IOPS good again after it: `Device.Input` then reported old
   data as good until the next AR.
+
+### Tests
+
+- **profinet-interop v0.20.5** (`INTEROP_REF`, the Interop and Kernel MRP
+  workflows; was v0.20.4): profinet-py 0.6.8, and microchip-ung/mrp with its
+  ring fix (microchip-ung/mrp#4) from upstream. The published matrix is
+  still that of go-profinet v0.34.1.
+- `TestCloseAbandonsOnAlarm` took a goroutine of its own that was still
+  ending for the blocked callback (the Extended run of 2026-12-27).
+
+### Breaking
+
+None.
 
 ---
 
