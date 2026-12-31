@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -431,6 +432,10 @@ func (r *Responder) run(ctx context.Context) {
 // after every Get or Set as p-net does.
 const transactionHold = 3 * time.Second
 
+// minBlockLen is the length of the shortest block of a response: header and
+// BlockInfo.
+const minBlockLen = 6
+
 // maxSetBlocks is the number of blocks of a Set whose answer fits a frame:
 // eight octets for each.
 const maxSetBlocks = MaxDataLen / 8
@@ -659,14 +664,19 @@ func (r *Responder) handleGet(ctx context.Context, src ethernet.MAC, f *Frame) {
 	id := r.identity()
 	id.MAC = r.mux.HardwareAddr()
 	resp := &Frame{FrameID: FrameIDGetSet, Service: ServiceGet, Type: TypeResponseSuccess, Xid: f.Xid}
+	// The blocks are made once for all selectors, and an answer that no
+	// longer fits a frame is not made longer: reply refuses it.
+	all := append([]Block{{ID: IPMAC, HasInfo: true, Data: append([]byte(nil), id.MAC[:]...)}}, id.Blocks()...)
 	for _, b := range f.Blocks {
+		if len(resp.Blocks) > MaxDataLen/minBlockLen {
+			break
+		}
 		if b.ID == AllSelector {
-			resp.Blocks = append(resp.Blocks, Block{ID: IPMAC, HasInfo: true, Data: append([]byte(nil), id.MAC[:]...)})
-			resp.Blocks = append(resp.Blocks, id.Blocks()...)
+			resp.Blocks = append(resp.Blocks, all...)
 			continue
 		}
-		if blk, ok := id.Block(b.ID); ok {
-			resp.Blocks = append(resp.Blocks, blk)
+		if i := slices.IndexFunc(all, func(a Block) bool { return a.ID == b.ID }); i >= 0 {
+			resp.Blocks = append(resp.Blocks, all[i])
 			continue
 		}
 		code := BlockErrorSuboptionUnsupport

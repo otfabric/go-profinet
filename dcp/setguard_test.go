@@ -250,3 +250,20 @@ func TestSetBlocksBound(t *testing.T) {
 		t.Errorf("name %q", name)
 	}
 }
+
+// TestGetOfManySelectors: a Get whose answer cannot fit a frame costs no
+// more than the frame: the answer is not built for the selectors beyond it.
+func TestGetOfManySelectors(t *testing.T) {
+	r := newTxEnv(t, ResponderOptions{}).r
+	get := func(n int) float64 {
+		f := &Frame{Service: ServiceGet}
+		for range n {
+			f.Blocks = append(f.Blocks, Block{ID: AllSelector})
+		}
+		return testing.AllocsPerRun(20, func() { r.handleGet(context.Background(), ethernet.MAC{2}, f) })
+	}
+	few, many := get(100), get(700)
+	if many > few+20 {
+		t.Errorf("%v allocations for 700 selectors, %v for 100", many, few)
+	}
+}
