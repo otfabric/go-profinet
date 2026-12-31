@@ -1,15 +1,17 @@
 # Support, feature and interop matrix
 
 What go-profinet supports, on what, how each feature is tested, and against
-what. Status: go-profinet v0.34.2 (2026-12-14; v0.34.0's library with test and interop updates); profinetctl v0.24.8 pins
-go-profinet v0.34.1. Main pins
-profinet-interop v0.20.4 (contract 1.8, pnio-rs v0.2.1, tshark 4.4.19 and its `fields`, the
-profinet-py controller's records of any API and p-net's profile-records
-variant; its mrp image
-carries one microchip-ung/mrp fix, microchip-ung/mrp#4, since v0.9.1;
-scapy 2.8.0).
+what. Status: go-profinet v0.35.0 (2026-12-31); profinetctl v0.24.9 pins go-profinet
+v0.34.2. Main pins
+profinet-interop v0.20.5 (contract 1.8, pnio-rs v0.2.1, profinet-py 0.6.8,
+tshark 4.4.19 and its `fields`, the profinet-py controller's records of any
+API and p-net's profile-records variant; its mrp image is upstream's
+`9ceb7fe`, which has the fix microchip-ung/mrp#4 that the image carried as a
+patch since v0.9.1; scapy 2.8.0).
 
-The interop evidence is that of go-profinet v0.34.1:
+The interop evidence is that of go-profinet v0.34.1; v0.35.0 passed the
+same suites with profinet-interop v0.20.5 in its pull request, whose counts
+are not published as a matrix:
 
 - The interop matrix below, published in profinet-interop v0.20.4, was
   generated on 2026-12-14 from 48 test runs of go-profinet v0.34.1
@@ -55,8 +57,8 @@ certified, and no measured time is a real-time guarantee
 
 | go-profinet | Go | profinet-interop (contract) | profinetctl | Supported |
 |---|---|---|---|---|
-| **v0.34.2** | 1.26 or later (CI: 1.26–1.27) | v0.20.4 (1.8) | v0.24.8 (on v0.34.1, the same library) | **yes** |
-| v0.24.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.22.0 | no: only the latest release is supported (SECURITY.md); v0.24.1 to v0.33.3 are in RELEASE.md |
+| **v0.35.0** | 1.26 or later (CI: 1.26–1.27) | v0.20.5 (1.8) | v0.24.9 (on v0.34.2) | **yes** |
+| v0.24.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.22.0 | no: only the latest release is supported (SECURITY.md); v0.24.1 to v0.34.2 are in RELEASE.md |
 | v0.23.0 | 1.26 or later (CI: 1.26–1.27) | v0.15.0 (1.5) | v0.21.0 | no: v0.24.0 resolves configurations with configurable submodules (`gsdml.Configuration`) |
 | v0.22.1 | 1.26 or later (CI: 1.26–1.27) | v0.11.1 (1.4) | none | no: v0.23.0 refuses configurations that need configurable submodules |
 | v0.22.0 | 1.26 or later (CI: 1.26–1.27) | v0.11.0 (1.4) | v0.19.0–v0.20.1 | no: v0.22.1 checks the addresses of converted models in the corpus run (no library change) |
@@ -180,7 +182,7 @@ libraries (go-modbus, go-ethernetip, go-canbus, …):
 
 Each peer runs in a container of
 [profinet-interop](https://github.com/otfabric/profinet-interop) against
-go-profinet (the Interop workflow builds v0.20.4; the counts below are the
+go-profinet (the Interop workflow builds v0.20.5; the counts below are the
 matrix of 2026-12-14, 48 test runs of go-profinet v0.34.1, published in
 profinet-interop v0.20.4); every exchange is captured and decoded
 by tshark and scapy. Full evidence, check by check:
