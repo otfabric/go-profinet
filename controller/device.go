@@ -1350,7 +1350,8 @@ func (d *Device) alarmData(a *arState, high bool, b []byte) {
 	}
 	if err != nil {
 		d.c.log.Debugf("controller: %s: alarm ack: %v", d.cfg.StationName, err)
-		if errors.Is(err, profinet.ErrTimeout) {
+		if errors.Is(err, profinet.ErrTimeout) || errors.Is(err, profinet.ErrResourceExhausted) {
+			// The device waits for the acknowledgement without a timer.
 			a.fail(fmt.Errorf("controller: %s: alarm ack: %w", d.cfg.StationName, err))
 		}
 		return

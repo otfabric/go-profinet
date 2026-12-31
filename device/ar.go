@@ -75,6 +75,10 @@ type ar struct {
 	alarmRef            uint16
 	maxAlarmData        uint16
 	alarmAckTimeout     time.Duration
+	// alarmTimeout and alarmRetries are the RTA timeout and retries of the
+	// Connect.
+	alarmTimeout time.Duration
+	alarmRetries int
 
 	mu    sync.Mutex
 	state ARState
@@ -922,13 +926,14 @@ func (d *Device) openAlarms(a *ar, req *pnio.AlarmCRBlockReq) error {
 	}
 	a.alarmRef = alloc()
 	a.maxAlarmData = min(req.MaxAlarmDataLength, 1432)
-	a.alarmAckTimeout = time.Duration(req.RTATimeoutFactor) * 100 * time.Millisecond * time.Duration(req.RTARetries+1)
+	a.alarmTimeout, a.alarmRetries = time.Duration(req.RTATimeoutFactor)*100*time.Millisecond, int(req.RTARetries)
+	a.alarmAckTimeout = a.alarmTimeout * time.Duration(a.alarmRetries+1)
 	base := alarm.EndpointConfig{
 		LocalRef:  a.alarmRef,
 		RemoteRef: req.LocalAlarmReference,
 		RemoteMAC: a.ctrlMAC,
-		Timeout:   time.Duration(req.RTATimeoutFactor) * 100 * time.Millisecond,
-		Retries:   int(req.RTARetries),
+		Timeout:   a.alarmTimeout,
+		Retries:   a.alarmRetries,
 		OnData:    func(b []byte) { d.alarmData(a, b) },
 		OnErr: func(st pnio.Status) {
 			// On the alarm manager's goroutine: the abort logs the status.

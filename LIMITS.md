@@ -22,7 +22,7 @@ row says otherwise ([ERRORS.md](ERRORS.md)).
 | DHCP options of a device | what an Identify response holds beside a name of 240 octets | no | the Set is answered "resource error"; configured: `ErrInvalidConfig` | `device` `TestDHCPOptionsFitIdentify` |
 | Refusals reported at a time (`Allowlist.Refused`) | 16 | no | not called; a warning is logged | `dcp/allow_bound_test.go`, `controller/refused_context_test.go` |
 | RPC message | 64 KiB, 256 fragments | `MaxMessage` | client: the call fails; server: rejected | `rpc/rpc_more_test.go` |
-| RPC activities a server knows | 64 | `ServerOptions.MaxActivities` | an idle one, of the source that has most (an IPv4 address or an IPv6 /64), gives way, which forged addresses defeat; with none idle the call is rejected (server too busy) | `rpc` `TestEvictionIsPerPeer`, `activity_limit_test.go` |
+| RPC activities a server knows | 64 | `ServerOptions.MaxActivities` | an idle one, of the source that has most (an IPv4 address or an IPv6 /64, whose hosts count as one), gives way, which forged addresses defeat; with none idle the call is rejected (server too busy) | `rpc` `TestEvictionIsPerPeer`, `activity_limit_test.go` |
 | RPC handlers at a time | 8; a device lets 6 run application code, one per source | `ServerOptions.Workers` | waits, at most `HandlerTimeout` (30 s), then server too busy | `rpc/server_guard_test.go`, `device` `TestApplicationBudget` |
 | RPC answers of the receiver being sent | 32 | no | not sent; the peer repeats its request | `rpc/reply_test.go` |
 | ARs of a device | `Capabilities.MaxARs`, 2 when zero | the model | Connect refused, out of AR resources | `device/connect_test.go` |

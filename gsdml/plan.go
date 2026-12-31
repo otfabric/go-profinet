@@ -160,7 +160,7 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 	}
 	plan := &ParameterPlan{Writes: []PlannedWrite{}, Issues: []Issue{}}
 	pl := &planner{conv: newConv(doc), dap: dap, sets: newValueSets(), types: map[submoduleType]*plannedType{},
-		checks: map[*ParameterRecord][]Issue{}, allowed: map[uint32]*string{}}
+		checks: map[*ParameterRecord][]Issue{}}
 	omitted := 0
 	report := func(issues []Issue) {
 		n := min(len(issues), maxPlanIssues-len(plan.Issues))
@@ -261,12 +261,11 @@ func closeIssues(plan *ParameterPlan, omitted int) {
 // planner is what one PlanParameters knows of the file: the submodules in
 // many slots are of few types, and each type is worked out once.
 type planner struct {
-	conv    *conv
-	dap     *DeviceAccessPointItem
-	sets    *valueSets
-	types   map[submoduleType]*plannedType
-	checks  map[*ParameterRecord][]Issue
-	allowed map[uint32]*string
+	conv   *conv
+	dap    *DeviceAccessPointItem
+	sets   *valueSets
+	types  map[submoduleType]*plannedType
+	checks map[*ParameterRecord][]Issue
 }
 
 type submoduleType struct {
@@ -292,7 +291,7 @@ func (pl *planner) submodule(ap *ApplicationProcess, dap bool, module, submodule
 	k := submoduleType{dap, module, submodule}
 	st := pl.types[k]
 	if st == nil {
-		st = &plannedType{pdev: dap && (systemDefined(pl.dap, submodule) || configurablePort(ap, pl.dap.UseableSubmodules, submodule))}
+		st = &plannedType{pdev: dap && (systemDefined(pl.dap, submodule) || configurablePort(pl.conv.submodules(ap), pl.dap.UseableSubmodules, submodule))}
 		if !st.pdev {
 			st.recs, st.ref, st.err = pl.conv.submoduleParameters(pl.dap.ID, module, submodule)
 		}
@@ -304,18 +303,14 @@ func (pl *planner) submodule(ap *ApplicationProcess, dap bool, module, submodule
 	return st
 }
 
+// allowedInSlots returns the AllowedInSlots of the DAP's reference to the
+// module with ident number ident; ok is false when it gives none.
 func (pl *planner) allowedInSlots(ap *ApplicationProcess, ident uint32) (string, bool) {
-	list, ok := pl.allowed[ident]
-	if !ok {
-		if l, given := allowedInSlots(ap, pl.dap, ident); given {
-			list = &l
-		}
-		pl.allowed[ident] = list
-	}
-	if list == nil {
+	if pl.conv.useableModule(ap, pl.dap, ident) == nil {
 		return "", false
 	}
-	return *list, true
+	list := pl.conv.useable[ident].allowed
+	return list, list != ""
 }
 
 // check is ParameterRecord.Check, once per record of the file.
@@ -384,21 +379,6 @@ func findDAP(doc *Document, id string) (*DeviceAccessPointItem, *ApplicationProc
 		}
 	}
 	return nil, nil, fmt.Errorf("gsdml: device access point %q: %w", clip(id), profinet.ErrNotFound)
-}
-
-// allowedInSlots returns the AllowedInSlots of the DAP's reference to the
-// module with ident number ident; ok is false when it gives none.
-func allowedInSlots(ap *ApplicationProcess, dap *DeviceAccessPointItem, ident uint32) (string, bool) {
-	mi := useableModule(ap, dap, ident)
-	if mi == nil {
-		return "", false
-	}
-	for _, ref := range dap.UseableModules.ModuleItemRefs {
-		if collapseSpace(ref.ModuleItemTarget) == collapseSpace(mi.ID) && ref.AllowedInSlots != "" {
-			return ref.AllowedInSlots, true
-		}
-	}
-	return "", false
 }
 
 // systemDefined reports whether the DAP's SystemDefinedSubmoduleList has

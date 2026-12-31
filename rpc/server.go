@@ -533,7 +533,8 @@ func (s *Server) touch(a *serverActivity) {
 }
 
 // sourceHost is the source an activity counts for: the host, and for IPv6
-// its /64, of which one peer has every address.
+// its /64, of which one peer can have every address (the hosts of one /64
+// count as one source).
 func sourceHost(a net.Addr) string {
 	h := hostOf(a)
 	if ip, err := netip.ParseAddr(h); err == nil && ip.Is6() && !ip.Is4In6() {

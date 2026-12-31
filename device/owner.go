@@ -4,9 +4,11 @@ package device
 
 import (
 	"context"
+	"errors"
 	"sort"
 	"time"
 
+	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/pnio"
 )
 
@@ -212,6 +214,11 @@ func (d *Device) plug(ctx context.Context, a *ar, k key) {
 	cancel()
 	if err != nil {
 		d.log.Debugf("device: Released alarm to AR %s: %v", a.uuid, err)
+		if errors.Is(err, profinet.ErrResourceExhausted) {
+			// Never sent: the controller would not learn that the
+			// submodule is its own. A new AR tells it.
+			d.requestAbort(a, pnio.AbortAlarmSend, true)
+		}
 		return
 	}
 	// The controller has its activity timeout from the acknowledgement on.

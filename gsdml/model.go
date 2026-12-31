@@ -97,6 +97,11 @@ type conv struct {
 	modules map[*ModuleItem]*convertedModule
 	// byID are the modules of the document by ID (moduleByID).
 	byID map[string]*ModuleItem
+	// useable are the modules of useableOf by ident number, and subs the
+	// SubmoduleList by ID, each made at the first lookup.
+	useable   map[uint32]useableMod
+	useableOf *DeviceAccessPointItem
+	subs      map[string]submoduleItem
 }
 
 // afterModuleIndex, when a test set it, is called for each index of the

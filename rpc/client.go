@@ -369,6 +369,17 @@ func (c *Client) do(ctx context.Context, act *activity, addr net.Addr, call Call
 	if err := send(); err != nil {
 		return nil, err
 	}
+	// again retransmits. One that finds no room at the port in time is a
+	// lost frame: the next goes at its time. A first send that fails is
+	// reported, since the server has nothing of the call then.
+	again := func() error {
+		err := send()
+		if errors.Is(err, profinet.ErrTimeout) {
+			c.log.Debugf("rpc: retransmission: %v", err)
+			return nil
+		}
+		return err
+	}
 	re := time.NewTimer(c.opts.Retransmit)
 	defer re.Stop()
 	// resent is set once a NOCALL was answered with the request again, until
@@ -415,14 +426,14 @@ func (c *Client) do(ctx context.Context, act *activity, addr net.Addr, call Call
 					continue
 				}
 				resent = true
-				if err := send(); err != nil {
+				if err := again(); err != nil {
 					return nil, err
 				}
 				resetTimer(re, c.opts.Retransmit)
 			default:
 			}
 		case <-re.C:
-			if err := send(); err != nil {
+			if err := again(); err != nil {
 				return nil, err
 			}
 			resent = false

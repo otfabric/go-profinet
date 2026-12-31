@@ -160,7 +160,7 @@ func (c *conv) submoduleParameters(dapID string, moduleIdent, submoduleIdent uin
 	var physical string
 	if id, err := ParseUint32(dap.ModuleIdentNumber); err == nil && id == moduleIdent {
 		subs, us, physical = dap.VirtualSubmoduleList, dap.UseableSubmodules, dap.PhysicalSubslots
-	} else if mi := useableModule(ap, dap, moduleIdent); mi != nil {
+	} else if mi := c.useableModule(ap, dap, moduleIdent); mi != nil {
 		subs, us, physical = mi.VirtualSubmoduleList, mi.UseableSubmodules, mi.PhysicalSubslots
 	} else {
 		return nil, nil, fmt.Errorf("gsdml: device access point %s: module 0x%08X: %w", clip(dap.ID), moduleIdent, profinet.ErrNotFound)
@@ -174,7 +174,7 @@ func (c *conv) submoduleParameters(dapID string, moduleIdent, submoduleIdent uin
 			return recs, nil, err
 		}
 	}
-	if ref, it := configurable(ap, us, submoduleIdent); it != nil {
+	if ref, it := configurable(c.submodules(ap), us, submoduleIdent); it != nil {
 		recs, err := c.parameterRecords(it.ID, it.RecordDataList)
 		return recs, &configurableRef{ref: ref, physical: physical}, err
 	}
@@ -190,11 +190,10 @@ type configurableRef struct {
 
 // configurable returns the first SubmoduleItem of the SubmoduleList with
 // ident number ident that a reference of us names, and the reference.
-func configurable(ap *ApplicationProcess, us *UseableSubmodules, ident uint32) (*SubmoduleItemRef, *SubmoduleItem) {
-	if us == nil || ap.SubmoduleList == nil {
+func configurable(items map[string]submoduleItem, us *UseableSubmodules, ident uint32) (*SubmoduleItemRef, *SubmoduleItem) {
+	if us == nil {
 		return nil, nil
 	}
-	items := submoduleItems(ap)
 	for _, ref := range us.SubmoduleItemRefs {
 		it := items[collapseSpace(ref.SubmoduleItemTarget)]
 		if it.sub == nil {
@@ -209,11 +208,10 @@ func configurable(ap *ApplicationProcess, us *UseableSubmodules, ident uint32) (
 
 // configurablePort reports whether a reference of us names a
 // PortSubmoduleItem of the SubmoduleList with ident number ident.
-func configurablePort(ap *ApplicationProcess, us *UseableSubmodules, ident uint32) bool {
-	if us == nil || ap.SubmoduleList == nil {
+func configurablePort(items map[string]submoduleItem, us *UseableSubmodules, ident uint32) bool {
+	if us == nil {
 		return false
 	}
-	items := submoduleItems(ap)
 	for _, ref := range us.SubmoduleItemRefs {
 		if it := items[collapseSpace(ref.SubmoduleItemTarget)]; it.port != nil {
 			if id, err := ParseUint32(it.port.SubmoduleIdentNumber); err == nil && id == ident {
@@ -241,24 +239,58 @@ func (c *conv) parameterRecords(id string, rl *RecordDataList) ([]ParameterRecor
 }
 
 // useableModule returns the module with ident number ident among those the
-// device access point can use, nil when there is none.
-func useableModule(ap *ApplicationProcess, dap *DeviceAccessPointItem, ident uint32) *ModuleItem {
-	if dap.UseableModules == nil || ap.ModuleList == nil {
-		return nil
+// device access point can use, nil when there is none. The references are
+// gone through once for a device access point, whatever number of idents
+// is looked up.
+func (c *conv) useableModule(ap *ApplicationProcess, dap *DeviceAccessPointItem, ident uint32) *ModuleItem {
+	if c.useableOf != dap || c.useable == nil {
+		c.useableOf, c.useable = dap, useableModules(ap, dap)
 	}
-	useable := map[string]bool{}
+	return c.useable[ident].item
+}
+
+// useableMod is a module a device access point can use, with the first
+// AllowedInSlots of the references to it.
+type useableMod struct {
+	item    *ModuleItem
+	allowed string
+}
+
+// useableModules indexes the modules a device access point can use by
+// their ident number: the first of the file for a repeated one.
+func useableModules(ap *ApplicationProcess, dap *DeviceAccessPointItem) map[uint32]useableMod {
+	out := map[uint32]useableMod{}
+	if dap.UseableModules == nil || ap.ModuleList == nil {
+		return out
+	}
+	useable := map[string]string{} // AllowedInSlots by module ID
 	for _, ref := range dap.UseableModules.ModuleItemRefs {
-		useable[collapseSpace(ref.ModuleItemTarget)] = true
+		id := collapseSpace(ref.ModuleItemTarget)
+		if useable[id] == "" {
+			useable[id] = ref.AllowedInSlots
+		}
 	}
 	for _, mi := range ap.ModuleList.ModuleItems {
-		if !useable[collapseSpace(mi.ID)] {
+		allowed, ok := useable[collapseSpace(mi.ID)]
+		if !ok {
 			continue
 		}
-		if id, err := ParseUint32(mi.ModuleIdentNumber); err == nil && id == ident {
-			return mi
+		if id, err := ParseUint32(mi.ModuleIdentNumber); err == nil && out[id].item == nil {
+			out[id] = useableMod{mi, allowed}
 		}
 	}
-	return nil
+	if afterModuleIndex != nil {
+		afterModuleIndex()
+	}
+	return out
+}
+
+// submodules is submoduleItems of the document, made once.
+func (c *conv) submodules(ap *ApplicationProcess) map[string]submoduleItem {
+	if c.subs == nil {
+		c.subs = submoduleItems(ap)
+	}
+	return c.subs
 }
 
 // parameterRecord describes a record. Its Default is the one toRecord
@@ -797,7 +829,8 @@ func (r *ParameterRecord) check(sets *valueSets) []Issue {
 					add(i, SeverityError, RuleParameterAllowedValues, "field %q: %s", clip(f.Name), msg)
 				}
 				more += values.more
-				values.listed = true
+				// With no room left in the issues nothing was listed.
+				values.listed = len(out) < maxRecordIssues
 			}
 			if len(f.Values) > 0 && f.AllowedValues != "" && !isStringType(f.DataType) && !values.subset(f, ranges) {
 				// AllowedValues must be a subset of the values of the

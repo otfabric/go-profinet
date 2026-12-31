@@ -879,7 +879,8 @@ func (c *Configuration) ClearSubslot(slot, subslot uint16) error {
 // and then their configurable ones in subslot order; and as the Catalog,
 // per module reference in file order, the module with its default
 // submodules, less those whose default does not resolve; the entries of
-// one module share its submodules and records. Without configurable submodules it is ToModel's model.
+// one module share its submodules, and the DAP and the entries of the
+// Catalog share the records of a SubmoduleItem they use. Without configurable submodules it is ToModel's model.
 //
 // It returns an error matching profinet.ErrInvalidConfig for a subslot
 // that several submodules are used in by default and that no Select or
@@ -947,6 +948,9 @@ func (mo *moduleOpt) resolve(slot uint16, sel map[uint16]*SubmoduleOption, cp *c
 	}
 	mod = cp.module(mod)
 	extra, _, err := mo.owner.resolve(slot, sel, cp)
+	if n := len(mod.Submodules) + len(extra); err == nil && n > maxModuleSubmodules {
+		err = invalid("slot %d: module %s has %d submodules, more than the %d a C_SDU carries", slot, clip(mo.opt.ID), n, maxModuleSubmodules)
+	}
 	if err != nil {
 		if slot == 0 && len(sel) == 0 {
 			cp.failed[mo.owner] = err
@@ -954,9 +958,6 @@ func (mo *moduleOpt) resolve(slot uint16, sel map[uint16]*SubmoduleOption, cp *c
 		return model.Module{}, err
 	}
 	mod.Submodules = append(mod.Submodules, extra...)
-	if n := len(mod.Submodules); n > maxModuleSubmodules {
-		return model.Module{}, invalid("slot %d: module %s has %d submodules, more than the %d a C_SDU carries", slot, clip(mo.opt.ID), n, maxModuleSubmodules)
-	}
 	if len(sel) == 0 {
 		cp.resolved[mo.owner] = mod.Submodules
 	}

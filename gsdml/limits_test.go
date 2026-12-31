@@ -664,3 +664,92 @@ func TestAssignedNoNumber(t *testing.T) {
 		t.Error("assigned")
 	}
 }
+
+// TestNumberTextsClipped: the error about a number or a list does not
+// repeat a text of any length: each device access point reports it.
+func TestNumberTextsClipped(t *testing.T) {
+	long := strings.Repeat("x", 1<<20)
+	doc, _ := limitDoc{daps: 100}.parse(t)
+	for _, set := range []func(string){
+		func(s string) { doc.ProfileBody.DeviceIdentity.VendorID = s },
+		func(s string) { doc.ProfileBody.DeviceIdentity.DeviceID = s },
+	} {
+		set(long)
+		for _, r := range must[[]ModelReport](t)(AnalyzeModels(doc)) {
+			if r.Outcome != OutcomeMalformed || len(r.Error) > 300 {
+				t.Fatalf("%s: %s, %d octets", r.DAP, r.Outcome, len(r.Error))
+			}
+		}
+		set("1")
+	}
+	_, e1 := parseInt(long, 8)
+	_, e2 := parseInt("1"+long, 8)
+	_, e3 := ParseValueList(long, 1)
+	_, e4 := ParseValueList("1.."+long, 1)
+	_, e5 := ParseValueList(strings.Repeat("1 ", 1<<19), 1)
+	for i, err := range []error{e1, e2, e3, e4, e5} {
+		if err == nil || len(err.Error()) > 300 {
+			t.Errorf("%d: %.400v", i, err)
+		}
+	}
+}
+
+// TestResolveTooManyOnce: a module that is too large with its configurable
+// submodules is worked out once for all its references.
+func TestResolveTooManyOnce(t *testing.T) {
+	refs := `<SubmoduleItemRef SubmoduleItemTarget="C" UsedInSubslots="2..1441"/>`
+	doc, _ := limitDoc{dapRefs: `<ModuleItemRef ModuleItemTarget="M" AllowedInSlots="1..100"/>`, modules: moduleXML("M", 5, "", refs), submodules: `<SubmoduleItem ID="C" SubmoduleIdentNumber="0x3"/>`}.parse(t)
+	c := must[*Configuration](t)(NewConfiguration(doc, ""))
+	mo, cp := c.modules[0], newCopies()
+	_, err := mo.resolve(0, nil, cp)
+	if !errors.Is(err, profinet.ErrInvalidConfig) {
+		t.Fatal(err)
+	}
+	if again := cp.failed[mo.owner]; again != err {
+		t.Errorf("kept: %v", again)
+	}
+}
+
+// TestPlanModuleIndexOnce: a plan goes through the module references once,
+// whatever number of modules is plugged.
+func TestPlanModuleIndexOnce(t *testing.T) {
+	var refs, mods strings.Builder
+	for i := range 50 {
+		fmt.Fprintf(&refs, `<ModuleItemRef ModuleItemTarget="M%d" FixedInSlots="%d"/>`, i, i+1)
+		mods.WriteString(moduleXML(fmt.Sprintf("M%d", i), 10+i, "", ""))
+	}
+	doc, _ := limitDoc{dapRefs: refs.String(), modules: mods.String()}.parse(t)
+	m := must[*model.Device](t)(ToModel(doc, ""))
+	made := 0
+	afterModuleIndex = func() { made++ }
+	defer func() { afterModuleIndex = nil }()
+	must[*ParameterPlan](t)(PlanParameters(doc, m, PlanOptions{Defaults: true}))
+	if made != 1 {
+		t.Errorf("%d indexes for 50 modules", made)
+	}
+}
+
+// TestValuesListedAfterAFullRecord: a record whose issues had no room for
+// the values a field cannot hold does not stand for having listed them.
+func TestValuesListedAfterAFullRecord(t *testing.T) {
+	var bad strings.Builder
+	for i := range maxRecordIssues + 1 {
+		fmt.Fprintf(&bad, `<Ref DataType="Unsigned8" ByteOffset="%d" DefaultValue="1" AllowedValues="x"/>`, i+1)
+	}
+	const ref = `<Ref DataType="Unsigned8" ByteOffset="0" DefaultValue="1" ValueItemTarget="VI"/>`
+	recs := fmt.Sprintf(`<ParameterRecordDataItem Index="1" Length="%d">%s%s</ParameterRecordDataItem>`, maxRecordIssues+2, bad.String(), ref) +
+		`<ParameterRecordDataItem Index="2" Length="1">` + ref + `</ParameterRecordDataItem>`
+	doc, _ := limitDoc{modules: moduleXML("M", 5, recs, ""), valueLists: `<ValueItem ID="VI"><Assignments><Assign Content="1" TextId="T"/><Assign Content="300" TextId="T"/><Assign Content="400" TextId="T"/></Assignments></ValueItem>`}.parse(t)
+	listed := map[string]bool{}
+	for _, is := range Check(doc).Issues {
+		if is.Rule == RuleParameterAllowedValues && !strings.Contains(is.Message, "is not a list of numbers") {
+			listed[is.Message] = true
+			if strings.Contains(is.Message, "as those of the first field") {
+				t.Errorf("%s: %s", is.Path, is.Message)
+			}
+		}
+	}
+	if len(listed) != 2 {
+		t.Errorf("listed: %v", listed)
+	}
+}

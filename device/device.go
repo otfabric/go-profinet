@@ -1126,6 +1126,10 @@ func (s station) SetIP(ip dcp.IPSuite, permanent bool) dcp.BlockError {
 		return code
 	}
 	d.mu.Lock()
+	if d.ip.Addr != ip.Addr {
+		// A Connect in progress came to the address before.
+		d.epoch++
+	}
 	d.ip = ip
 	d.ipDHCP = false
 	d.mu.Unlock()

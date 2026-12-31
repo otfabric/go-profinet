@@ -70,10 +70,14 @@ upgrade.
   it the device's DCP alias, is that of the neighbor heard from most recently;
   before, of the first by chassis ID.
 - **AF_PACKET:** a write waits for room at most 100 ms, within its context,
-  and then fails with `ErrTimeout`. An alarm that found no room fails with
-  `ErrResourceExhausted` and does not end its AR; a DCP Get or Set uses its
-  next attempt. The socket receives nothing before it is
+  and then fails with `ErrTimeout`. An alarm or an AlarmAck that finds no
+  room goes again, as often and as far apart as a retransmission; an alarm
+  that never did fails with `ErrResourceExhausted` and does not end its AR,
+  but the "Released" alarm of a submodule and an AlarmAck do. A DCP Get or
+  Set uses its next attempt, and an RPC call its next retransmission. The socket receives nothing before it is
   bound to its interface.
+- **Device:** a Connect in progress while a DCP Set changes the IP address is
+  refused, as it is for a new name.
 - **GSDML and models:** more work and memory is bounded: records of all device
   access points together (`AnalyzeModels`, 64 MiB), 65 536 parameter records
   in the plugged modules, names, numbers, issues and their texts. Results

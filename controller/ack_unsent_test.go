@@ -66,6 +66,32 @@ func TestAlarmAckWithoutRoom(t *testing.T) {
 	}
 }
 
+// TestAlarmAckNeverSent: the device waits for the acknowledgement without a
+// timer, so an AR whose acknowledgement never finds room ends.
+func TestAlarmAckNeverSent(t *testing.T) {
+	n := newNet(t)
+	p := &fullPort{}
+	n.wrap = func(q l2.Port) l2.Port { p.Port = q; return p }
+	c, _ := n.controller()
+	n.wrap = nil
+	dev, _ := n.device(devIP)
+	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), DataHoldFactor: 100, RTATimeoutFactor: 1, RTARetries: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, cd, StateRunning, 10*time.Second)
+	eventually(t, 5*time.Second, "device AR in Data", func() bool {
+		ars := dev.ARs()
+		return len(ars) == 1 && ars[0].State == device.ARStateData
+	})
+	uuid := cd.ARUUID()
+	p.full.Store(4) // the acknowledgement and its three repeats
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = dev.AddDiagnosis(ctx, 1, 1, pnio.DiagnosisItem{ChannelNumber: 1, ErrorType: pnio.ChannelErrLineBreak})
+	eventually(t, 10*time.Second, "another AR", func() bool { st, _ := cd.State(); return st == StateRunning && cd.ARUUID() != uuid })
+}
+
 // TestAlarmAckEndsWithTheAR: an acknowledgement that waits for room waits no
 // longer than its AR and its controller.
 func TestAlarmAckEndsWithTheAR(t *testing.T) {
@@ -139,5 +165,29 @@ func TestWriteMultipleLosesTheAR(t *testing.T) {
 	a := &arState{failed: make(chan error, 1)}
 	if err := d.lost(a, err); !errors.Is(err, profinet.ErrAborted) || len(a.failed) != 1 {
 		t.Fatalf("%v", err)
+	}
+}
+
+// TestWriteMultipleOneRefusedItem: the header accepts the write and one of
+// two items is answered: that is no refusal of the whole.
+func TestWriteMultipleOneRefusedItem(t *testing.T) {
+	n := newNet(t)
+	f := n.fake("fake")
+	refused := pnio.Status{Code: 0xDF, Decode: pnio.DecodePNIORW, Code1: pnio.RWInvalidIndex}
+	f.set(func(f *fakeDev) {
+		f.raw = func(op pnio.OpNum, _ []byte) []byte {
+			if op != pnio.OpWrite {
+				return nil
+			}
+			b := (&pnio.WriteRes{Index: pnio.IndexWriteMultiple}).Append(nil)
+			return pnio.AppendNDRResponse(nil, order, pnio.Status{}, pnio.DefaultArgsMaximum, (&pnio.WriteRes{Index: 0x10, Status: refused}).Append(b))
+		}
+	})
+	c, _ := n.controller()
+	rc := NewRecordClient(c.RPC(), devAddr(), pnio.ObjectUUID(1, 2, 3))
+	items := []WriteItem{{Record: Record{Index: 0x10}, Data: []byte{1}}, {Record: Record{Index: 0x11}, Data: []byte{1}}}
+	out, err := rc.WriteMultiple(context.Background(), rpc.NewRandomUUID(), items)
+	if !errors.Is(err, profinet.ErrMalformed) || len(out) != 1 || out[0] != refused {
+		t.Errorf("%v, %v", out, err)
 	}
 }

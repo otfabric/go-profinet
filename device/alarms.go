@@ -198,7 +198,7 @@ func (d *Device) sendAlarmSeq(ctx context.Context, a *ar, al Alarm, modIdent, su
 	if al.High {
 		ep = a.alarmHigh
 	}
-	tr, err := ep.Start(ctx, body)
+	tr, err := a.startAlarm(ctx, ep, body, ch)
 	if err != nil {
 		notSent()
 		return seq, d.transportErr(a, err)
@@ -251,6 +251,24 @@ func (d *Device) transportErr(a *ar, err error) error {
 		return fmt.Errorf("device: alarm to AR %s: %w: %w", a.uuid, profinet.ErrAborted, err)
 	}
 	return fmt.Errorf("device: alarm to AR %s: %w", a.uuid, err)
+}
+
+// startAlarm transmits an alarm. One that finds no room at the port goes
+// again, as often and as far apart as a retransmission, while ctx runs and
+// the AR lives (ch, the wait for its AlarmAck, is closed at the abort).
+func (a *ar) startAlarm(ctx context.Context, ep *alarm.Endpoint, body []byte, ch <-chan pnio.AlarmAck) (*alarm.Transfer, error) {
+	tr, err := ep.Start(ctx, body)
+	for try := 0; try < a.alarmRetries && errors.Is(err, profinet.ErrResourceExhausted); try++ {
+		select {
+		case <-ch:
+			return nil, profinet.ErrAborted
+		case <-ctx.Done():
+			return nil, err
+		case <-time.After(a.alarmTimeout):
+		}
+		tr, err = ep.Start(ctx, body)
+	}
+	return tr, err
 }
 
 // errAlarmOutstanding marks the error of an alarm that was transmitted
