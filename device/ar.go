@@ -58,11 +58,13 @@ type ar struct {
 	seq uint64
 
 	inLayout, outLayout rt.Layout
-	provider            *rt.Provider
-	consumer            *rt.Consumer
-	provTask, wdTask    *rt.Task
-	cycle               time.Duration
-	outTiming           outTiming
+	// inKey is the AR's entry in Device.inputCRs, guarded by Device.mu.
+	inKey            inputKey
+	provider         *rt.Provider
+	consumer         *rt.Consumer
+	provTask, wdTask *rt.Task
+	cycle            time.Duration
+	outTiming        outTiming
 	// outSeen is set by the first output frame, outStatus the DataStatus
 	// of the newest (OnOutput). Only storeOutputs uses them, which the
 	// consumer calls one frame at a time.
@@ -104,7 +106,10 @@ type ar struct {
 	// the others per priority (src/common/pf_alarm.c, rtlabs-com/p-net
 	// v2.0.0).
 	alarmSem [2]chan struct{}
-	iocs     map[key]uint8 // the controller's consumer status of our inputs
+	// diagSem is held by the diagnosis operation reporting to this AR
+	// (lockDiag).
+	diagSem chan struct{}
+	iocs    map[key]uint8 // the controller's consumer status of our inputs
 	// cmiTimer is the CM activity timer: it runs from the Connect until
 	// the AR reaches Data or ends (nil from then on). A Read, Write or
 	// Control request on the AR stops it, and its response restarts it
@@ -539,6 +544,13 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 			return fail(pnio.Code1IOCRBlock, 4)
 		}
 	}
+	// The device sends the AR's cyclic and alarm frames to InitiatorMAC and
+	// takes those of the controller from it: it is one station's address.
+	// p-net refuses a multicast address with the same code; without cyclic
+	// data and alarms (a supervisor's AR) nothing uses the address.
+	if mac := arb.InitiatorMAC; mac[0]&1 != 0 || mac.IsZero() && (!iosar || req.AlarmCR != nil) {
+		return fail(pnio.Code1ARBlock, 7)
+	}
 	if !iosar && (in == nil || out == nil) {
 		return fail(pnio.Code1CMRPC, pnio.CMRPCIOCRMissing)
 	}
@@ -735,6 +747,16 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	resp.ARServer = &pnio.ARServerBlock{StationName: d.StationName()}
 
 	if !iosar {
+		if !d.claimInput(a, in) {
+			// Another AR sends its inputs to this station with this
+			// FrameID: the station could not tell the two apart.
+			return fail(pnio.Code1IOCRBlock, 9)
+		}
+		defer func() {
+			if !established {
+				d.releaseInput(a)
+			}
+		}()
 		outID, err := d.allocFrameID(a, out)
 		if err != nil {
 			return fail(pnio.Code1CMRPC, pnio.CMRPCOutOfMemory)
@@ -823,6 +845,35 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	}
 	logx.Log(ctx, d.log, logx.Info, "device: AR established", "ar", a.uuid, "type", a.typ, "controller", a.ctrlName, "source", from)
 	return resp, nil
+}
+
+// inputKey is what tells the frames of an input CR apart at the station
+// that receives them, next to the device's own address.
+type inputKey struct {
+	mac ethernet.MAC
+	id  uint16
+}
+
+// claimInput reserves the destination and FrameID of an AR's input CR; it
+// reports false when another AR has them.
+func (d *Device) claimInput(a *ar, in *pnio.IOCRBlockReq) bool {
+	k := inputKey{a.ctrlMAC, in.FrameID}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.inputCRs[k] != nil {
+		return false
+	}
+	d.inputCRs[k], a.inKey = a, k
+	return true
+}
+
+// releaseInput gives back what claimInput reserved.
+func (d *Device) releaseInput(a *ar) {
+	d.mu.Lock()
+	if d.inputCRs[a.inKey] == a {
+		delete(d.inputCRs, a.inKey)
+	}
+	d.mu.Unlock()
 }
 
 // allocFrameID gives the AR a the FrameID of its output CR.

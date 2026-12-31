@@ -320,9 +320,9 @@ const AlarmAckTimeout = 5 * time.Second
 // controller that connects later reads it in the ModuleDiffBlock and the
 // diagnosis records.
 //
-// Diagnosis operations are reported in the order they change the state:
-// AddDiagnosis and RemoveDiagnosis wait, until ctx ends, for the alarms of
-// the previous one (an error of ctx then, nothing recorded). An alarm that
+// Diagnosis operations are reported to a controller in the order they
+// change the state: AddDiagnosis and RemoveDiagnosis wait, until ctx ends,
+// for the alarms of the previous one to the same AR (an error of ctx then, nothing recorded). An alarm that
 // is not delivered while the AR lives (no or a refused AlarmAck, ctx
 // ending before the controller's transport acknowledged it, the AR out
 // of the Data state for a while) is owed: the next diagnosis operation of
@@ -334,12 +334,12 @@ func (d *Device) AddDiagnosis(ctx context.Context, slot, subslot uint16, item pn
 		return fmt.Errorf("device: diagnosis %d/%d: %w", slot, subslot, profinet.ErrNotFound)
 	}
 	item.ChannelProperties = item.ChannelProperties&^pnio.ChanSpecMask | pnio.ChanSpecAppears
-	if err := d.lockDiag(ctx); err != nil {
+	k := key{slot, subslot}
+	owner, unlock, err := d.lockDiag(ctx, k)
+	if err != nil {
 		return err
 	}
-	defer d.unlockDiag()
-	k := key{slot, subslot}
-	owner := d.alarmOwner(k)
+	defer unlock()
 	d.mu.Lock()
 	notes := d.takeOwed(k, owner, d.addDiagnosisLocked(k, item))
 	d.mu.Unlock()
@@ -379,19 +379,43 @@ type owedDiag struct {
 // beyond it the oldest are dropped (and logged).
 const maxOwedDiag = 64
 
-// lockDiag takes diagSem, waiting at most until ctx ends.
-func (d *Device) lockDiag(ctx context.Context) error {
-	select {
-	case d.diagSem <- struct{}{}:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-d.ctx.Done():
-		return fmt.Errorf("device: diagnosis: %w", profinet.ErrClosed)
+// lockDiag gives the caller its turn among the diagnosis operations whose
+// alarms go to the same AR, the submodule's alarm owner, which it returns:
+// an operation holds the turn while it waits for that AR's controller, and
+// one controller that does not answer must not hold the diagnoses of
+// another's submodules. The operations of submodules without an owner
+// share diagSem. It waits at most until ctx ends.
+func (d *Device) lockDiag(ctx context.Context, k key) (owner *ar, unlock func(), err error) {
+	for {
+		owner = d.alarmOwner(k)
+		sem := d.diagSem
+		if owner != nil {
+			sem = owner.diagTurn()
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-d.ctx.Done():
+			return nil, nil, fmt.Errorf("device: diagnosis: %w", profinet.ErrClosed)
+		}
+		if d.alarmOwner(k) == owner {
+			return owner, func() { <-sem }, nil
+		}
+		// The submodule changed hands meanwhile.
+		<-sem
 	}
 }
 
-func (d *Device) unlockDiag() { <-d.diagSem }
+// diagTurn is the AR's semaphore of diagnosis operations.
+func (a *ar) diagTurn() chan struct{} {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.diagSem == nil {
+		a.diagSem = make(chan struct{}, 1)
+	}
+	return a.diagSem
+}
 
 // alarmOwner is the AR a diagnosis alarm of the submodule goes to (the
 // primary of an AR set), nil when none.
@@ -421,7 +445,7 @@ func (d *Device) takeOwed(k key, owner *ar, notes []diagNote) []diagNote {
 
 // reportDiag sends the diagnosis alarms in order to owner, the AR the
 // operation took as the submodule's alarm owner before it changed the
-// state, while holding diagSem, and calls afterDiagChange first. Every
+// state, while holding its turn (lockDiag), and calls afterDiagChange first. Every
 // alarm of the operation goes to that AR, also when the ownership moves
 // meanwhile: the new owner reads the state in its own ModuleDiffBlock
 // and records. On the first failure the alarms not delivered, that one
@@ -460,6 +484,10 @@ func (d *Device) reportDiag(ctx context.Context, k key, owner *ar, notes []diagN
 		if len(rest) > maxOwedDiag {
 			logx.Log(ctx, d.log, logx.Info, "device: undelivered diagnosis alarms dropped", "slot", k.slot, "subslot", k.subslot, "dropped", len(rest)-maxOwedDiag)
 			rest = rest[len(rest)-maxOwedDiag:]
+		}
+		if d.alarmOwner(k) != owner {
+			// A new owner reads the state; what it is owed itself stays.
+			return err
 		}
 		d.mu.Lock()
 		d.diagOwed[k] = owedDiag{ar: owner, notes: rest}
@@ -524,12 +552,12 @@ func sameDiagnosis(a, b pnio.DiagnosisItem) bool {
 // a failed removal until it returns nil or an error matching
 // profinet.ErrNotFound, which then means nothing was left to report.
 func (d *Device) RemoveDiagnosis(ctx context.Context, slot, subslot, channel, errorType uint16) error {
-	if err := d.lockDiag(ctx); err != nil {
+	k := key{slot, subslot}
+	owner, unlock, err := d.lockDiag(ctx, k)
+	if err != nil {
 		return err
 	}
-	defer d.unlockDiag()
-	k := key{slot, subslot}
-	owner := d.alarmOwner(k)
+	defer unlock()
 	d.mu.Lock()
 	notes, found := d.removeDiagnosisLocked(k, channel, errorType)
 	if !found {

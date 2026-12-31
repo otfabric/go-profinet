@@ -99,7 +99,7 @@ func waitStoreIdle(t *testing.T, d *Device) {
 }
 
 func setIM4(d *Device, v byte) error {
-	return d.writeIM(context.Background(), func(m *IMData) { m.IM4.Signature[0] = v })
+	return d.writeIM(context.Background(), &ar{}, func(m *IMData) { m.IM4.Signature[0] = v })
 }
 
 func im4(d *Device) byte {

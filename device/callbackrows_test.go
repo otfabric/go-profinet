@@ -369,7 +369,7 @@ func TestCallbacksMayCallOtherAPIs(t *testing.T) {
 					case "WriteRecord":
 						_ = p.rc.Write(ctx, req.AR.ARUUID, userRecord, []byte{1})
 					case "Save":
-						_ = d.writeIM(ctx, func(m *IMData) { m.IM1.TagFunction = "cross" })
+						_ = d.writeIM(ctx, &ar{}, func(m *IMData) { m.IM1.TagFunction = "cross" })
 					default:
 						_, _ = p.rc.Read(ctx, req.AR.ARUUID, userRecord, 0)
 					}

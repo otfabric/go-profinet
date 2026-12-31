@@ -176,6 +176,7 @@ func (d *Device) teardown(a *ar) {
 	if a.wdTask != nil {
 		d.sched.Remove(a.wdTask)
 	}
+	d.releaseInput(a)
 	if a.consumer != nil {
 		d.disp.Remove(a.consumer)
 		d.releaseFrameID(a, a.consumer.FrameID())

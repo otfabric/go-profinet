@@ -392,7 +392,7 @@ func (d *Device) mrpDomainMismatch(subslot uint16, peer lldp.Neighbor, found boo
 // writeMRPCheck serves a write of PDInterfaceMrpDataCheck: version 1.0
 // (one MRP instance), the device's own domain, and no check but the
 // MRP_DomainUUID one.
-func (d *Device) writeMRPCheck(st *mrpState, data []byte) error {
+func (d *Device) writeMRPCheck(w *ar, st *mrpState, data []byte) error {
 	blk, err := oneBlock(data)
 	if err != nil {
 		return err
@@ -415,6 +415,10 @@ func (d *Device) writeMRPCheck(st *mrpState, data []byte) error {
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return err
+	}
 	if c.Domain != st.cfg.Domain {
 		d.mu.Unlock()
 		return rwErr(pnio.RWInvalidParameter)
@@ -469,7 +473,7 @@ func writtenProfile(a *pnio.PDInterfaceMrpDataAdjust, cur mrp.Profile) (mrp.Prof
 
 // writeMRP serves a write of an MRP record; handled is false for other
 // indexes.
-func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error) {
+func (d *Device) writeMRP(w *ar, q pnio.WriteReq, data []byte) (handled bool, err error) {
 	if !isMRPIndex(q.Index) {
 		return false, nil
 	}
@@ -486,7 +490,7 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 		if !isInterface(q.Slot, q.Subslot) {
 			return true, errInvalidIndex
 		}
-		return true, d.writeMRPCheck(st, data)
+		return true, d.writeMRPCheck(w, st, data)
 	default:
 	}
 	blk, err := oneBlock(data)
@@ -507,6 +511,9 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 		defer d.mrpMu.Unlock()
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		if err := w.live(); err != nil {
+			return true, err
+		}
 		if !d.isRingPort(q.Subslot) || p.Domain != st.cfg.Domain {
 			return true, rwErr(pnio.RWInvalidParameter)
 		}
@@ -526,6 +533,10 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return true, err
+	}
 	// Everything is checked before anything changes: a refused write
 	// leaves the role, the priority and the timers as they were.
 	prof, ok := writtenProfile(&a, st.cfg.Profile)

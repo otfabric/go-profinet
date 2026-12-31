@@ -371,6 +371,10 @@ func (c *Client) do(ctx context.Context, act *activity, addr net.Addr, call Call
 	}
 	re := time.NewTimer(c.opts.Retransmit)
 	defer re.Stop()
+	// resent is set once a NOCALL was answered with the request again, until
+	// the next Retransmit: a server that keeps sending them gets no more
+	// than that.
+	resent := false
 	asm := newReassembly(c.opts.MaxMessage)
 	for {
 		select {
@@ -407,6 +411,10 @@ func (c *Client) do(ctx context.Context, act *activity, addr net.Addr, call Call
 				resetTimer(re, c.opts.Retransmit)
 			case TypeNoCall:
 				// The server lost the request (or never got all of it).
+				if resent {
+					continue
+				}
+				resent = true
 				if err := send(); err != nil {
 					return nil, err
 				}
@@ -417,6 +425,7 @@ func (c *Client) do(ctx context.Context, act *activity, addr net.Addr, call Call
 			if err := send(); err != nil {
 				return nil, err
 			}
+			resent = false
 			re.Reset(c.opts.Retransmit)
 		case <-ctx.Done():
 			return nil, c.ctxErr(ctx)

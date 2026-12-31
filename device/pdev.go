@@ -113,7 +113,7 @@ var errUnsupportedPDev = rwErr(pnio.RWFeatureNotSupport)
 
 // writePDev serves a write of a PDev record; handled is false for other
 // indexes.
-func (d *Device) writePDev(q pnio.WriteReq, data []byte) (handled bool, err error) {
+func (d *Device) writePDev(a *ar, q pnio.WriteReq, data []byte) (handled bool, err error) {
 	switch q.Index {
 	case pnio.IndexPDPortDataCheck, pnio.IndexPDPortDataAdjust:
 		if !d.isPort(q.Slot, q.Subslot) {
@@ -134,15 +134,15 @@ func (d *Device) writePDev(q pnio.WriteReq, data []byte) (handled bool, err erro
 	}
 	switch q.Index {
 	case pnio.IndexPDPortDataCheck:
-		return true, d.writeCheck(q, blk)
+		return true, d.writeCheck(a, q, blk)
 	case pnio.IndexPDPortDataAdjust:
-		return true, d.writeAdjust(q, blk)
+		return true, d.writeAdjust(a, q, blk)
 	default:
-		return true, d.writeInterfaceAdjust(blk)
+		return true, d.writeInterfaceAdjust(a, blk)
 	}
 }
 
-func (d *Device) writeCheck(q pnio.WriteReq, blk pnio.RawBlock) error {
+func (d *Device) writeCheck(w *ar, q pnio.WriteReq, blk pnio.RawBlock) error {
 	c, err := pnio.DecodePDPortDataCheck(blk)
 	if err != nil || c.Slot != q.Slot || c.Subslot != q.Subslot {
 		return rwErr(pnio.RWInvalidParameter)
@@ -158,6 +158,10 @@ func (d *Device) writeCheck(q pnio.WriteReq, blk pnio.RawBlock) error {
 		return rwErr(pnio.RWInvalidParameter)
 	}
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return err
+	}
 	if c.Peers == nil {
 		delete(d.pd.checks, q.Subslot)
 	} else {
@@ -169,7 +173,7 @@ func (d *Device) writeCheck(q pnio.WriteReq, blk pnio.RawBlock) error {
 	return nil
 }
 
-func (d *Device) writeAdjust(q pnio.WriteReq, blk pnio.RawBlock) error {
+func (d *Device) writeAdjust(w *ar, q pnio.WriteReq, blk pnio.RawBlock) error {
 	a, err := pnio.DecodePDPortDataAdjust(blk)
 	if err != nil || a.Slot != q.Slot || a.Subslot != q.Subslot {
 		return rwErr(pnio.RWInvalidParameter)
@@ -186,6 +190,10 @@ func (d *Device) writeAdjust(q pnio.WriteReq, blk pnio.RawBlock) error {
 		return rwErr(pnio.RWInvalidParameter)
 	}
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return err
+	}
 	if !a.HasPeerToPeerBoundary && !a.HasDCPBoundary {
 		delete(d.pd.adjusts, q.Subslot)
 	} else {
@@ -201,7 +209,12 @@ func (d *Device) writeAdjust(q pnio.WriteReq, blk pnio.RawBlock) error {
 // so those bits hold already) and the DCP boundary: on a multiport device
 // the bridge stops forwarding DCP Identify and Hello across the port; a
 // device sends no Hello while every port blocks it.
+//
+// adjustMu orders the calls: each applies what was written last, for every
+// port.
 func (d *Device) applyAdjust() {
+	d.adjustMu.Lock()
+	defer d.adjustMu.Unlock()
 	d.mu.Lock()
 	noLLDP := make([]bool, len(d.ports))
 	groups := make([][]ethernet.MAC, len(d.ports))
@@ -238,12 +251,16 @@ func (d *Device) portSubslots() []uint16 {
 	return out
 }
 
-func (d *Device) writeInterfaceAdjust(blk pnio.RawBlock) error {
+func (d *Device) writeInterfaceAdjust(w *ar, blk pnio.RawBlock) error {
 	a, err := pnio.DecodePDInterfaceAdjust(blk)
 	if err != nil || a.MultipleInterfaceMode&^pnio.InterfaceModeNameOfDevice != 0 {
 		return rwErr(pnio.RWInvalidParameter)
 	}
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return err
+	}
 	changed := d.pd.interfaceMode() != a.MultipleInterfaceMode
 	d.pd.ifAdjust = &a
 	d.mu.Unlock()
@@ -530,6 +547,10 @@ func (d *Device) evalPort(subslot uint16) {
 	recorded, err := d.setPortMismatch(ctx, subslot, gen, want)
 	if err != nil {
 		d.log.Debugf("device: port %#x: %v", subslot, err)
+		if !recorded && d.ctx.Err() == nil {
+			// Its turn did not come in time: evaluate again.
+			d.pokePDev()
+		}
 	}
 	if recorded && len(want) > 0 {
 		d.log.Infof("device: port %#x: remote mismatch %#x", subslot, want)
@@ -541,14 +562,14 @@ func (d *Device) evalPort(subslot uint16) {
 // appear, and active records want. It does so only when d.pd.gen is gen,
 // the generation the evaluation read; otherwise it changes and reports
 // nothing and returns false. The alarms go out as for AddDiagnosis and
-// RemoveDiagnosis, in that order, holding diagSem.
+// RemoveDiagnosis, in that order, holding the owner's turn (lockDiag).
 func (d *Device) setPortMismatch(ctx context.Context, subslot uint16, gen uint64, want []uint16) (bool, error) {
-	if err := d.lockDiag(ctx); err != nil {
+	k := key{0, subslot}
+	owner, unlock, err := d.lockDiag(ctx, k)
+	if err != nil {
 		return false, err
 	}
-	defer d.unlockDiag()
-	k := key{0, subslot}
-	owner := d.alarmOwner(k)
+	defer unlock()
 	d.mu.Lock()
 	if d.pd.gen != gen {
 		d.mu.Unlock()

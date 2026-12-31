@@ -104,7 +104,7 @@ func (d *Device) readSNMPRecord(q pnio.ReadReq) (b []byte, handled bool, err err
 
 // writeSNMPRecord serves a write of CIMSNMPAdjust (CIMSNMPReal is read
 // only).
-func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []byte) (handled bool, err error) {
+func (d *Device) writeSNMPRecord(ctx context.Context, w *ar, q pnio.WriteReq, data []byte) (handled bool, err error) {
 	if !d.snmpAdjustable() || (q.Index != pnio.IndexCIMSNMPAdjust && q.Index != pnio.IndexCIMSNMPReal) {
 		return false, nil
 	}
@@ -126,7 +126,10 @@ func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []by
 	// each computes the new access from the one in force, saves it, then
 	// applies it.
 	var next storedSNMP
-	err = d.persistApply(ctx, func(p *persisted) {
+	err = d.persistApply(ctx, func(p *persisted) error {
+		if err := w.live(); err != nil {
+			return err
+		}
 		d.mu.Lock()
 		next = storedSNMP{ReadOnly: d.cfg.SNMP.Community}
 		if d.snmpAdj != nil {
@@ -142,6 +145,7 @@ func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []by
 		}
 		s := next
 		p.SNMP = &s
+		return nil
 	}, func() {
 		d.mu.Lock()
 		d.snmpAdj = &next

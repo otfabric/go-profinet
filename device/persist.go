@@ -207,7 +207,7 @@ func (d *Device) persist(change func(p *persisted)) error {
 	if d.cfg.Store == nil {
 		return nil
 	}
-	return d.persistApply(d.ctx, change, nil)
+	return d.persistApply(d.ctx, func(p *persisted) error { change(p); return nil }, nil)
 }
 
 // persistApply saves the stored state with change applied and, once the
@@ -224,13 +224,16 @@ func (d *Device) persist(change func(p *persisted)) error {
 // the change), and the device then refuses changes until it has read
 // the store back, once no save runs any more, and restored the state it
 // runs with (reconcile). The device publishes only what was saved.
-// Without a store, change and apply run as they would with one.
-func (d *Device) persistApply(ctx context.Context, change func(p *persisted), apply func()) error {
+// Without a store, change and apply run as they would with one. An error
+// of change refuses the change: nothing is saved and it is returned.
+func (d *Device) persistApply(ctx context.Context, change func(p *persisted) error, apply func()) error {
 	d.storeMu.Lock()
 	if d.cfg.Store == nil {
 		defer d.storeMu.Unlock()
 		var p persisted
-		change(&p)
+		if err := change(&p); err != nil {
+			return err
+		}
 		if apply != nil {
 			apply()
 		}
@@ -243,7 +246,11 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted), ap
 	p := d.stored
 	p.Version = persistVersion
 	p.DHCP = cloneDHCP(p.DHCP)
-	change(&p)
+	if err := change(&p); err != nil {
+		d.storeSaving = false
+		d.storeMu.Unlock()
+		return err
+	}
 	b, err := json.Marshal(p)
 	if err != nil || bytes.Equal(b, d.savedRaw) {
 		// An unchanged state is not saved again: a repeated request (a
@@ -378,10 +385,14 @@ func (d *Device) storeCall(rctx context.Context, f func(ctx context.Context) err
 // writeIM changes the I&M records, saving them first: a failed save is
 // an application write error and changes nothing; a write that comes
 // while another change is being saved is refused with "resource busy".
-// ctx is the write request's (persistApply).
-func (d *Device) writeIM(ctx context.Context, set func(m *IMData)) error {
+// ctx is the write request's (persistApply), a its AR: a write whose AR
+// ended before its save began changes nothing.
+func (d *Device) writeIM(ctx context.Context, a *ar, set func(m *IMData)) error {
 	var im IMData
-	err := d.persistApply(ctx, func(p *persisted) {
+	err := d.persistApply(ctx, func(p *persisted) error {
+		if err := a.live(); err != nil {
+			return err
+		}
 		d.mu.Lock()
 		im = d.im
 		d.mu.Unlock()
@@ -389,6 +400,7 @@ func (d *Device) writeIM(ctx context.Context, set func(m *IMData)) error {
 		if d.cfg.Store != nil {
 			p.IM = toStoredIM(im)
 		}
+		return nil
 	}, func() {
 		d.mu.Lock()
 		d.im = im
@@ -406,6 +418,8 @@ func storeRWErr(err error) error {
 		return nil
 	case errors.Is(err, errStoreBusy):
 		return rwErr(pnio.RWResourceBusy)
+	case errors.Is(err, errAREnded):
+		return err
 	default:
 		return rwErr(pnio.RWWriteError)
 	}

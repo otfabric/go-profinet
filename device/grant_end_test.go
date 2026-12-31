@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/otfabric/go-profinet/alarm"
 	"github.com/otfabric/go-profinet/dcp"
 	"github.com/otfabric/go-profinet/pnio"
 	"github.com/otfabric/go-profinet/store"
@@ -204,4 +205,51 @@ func TestRefusedResetKeepsTheStore(t *testing.T) {
 	if id := st.Identity(); id.NameOfStation != "kept" || id.IP != suite("192.168.0.44") {
 		t.Fatalf("identity %+v", id)
 	}
+}
+
+// TestPlugEndsWithTheAR: an AR that is waited for after a submodule was
+// handed to it ends that wait when it is released, however long its
+// activity timeout is.
+func TestPlugEndsWithTheAR(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil)
+	pa := n.peer(d, "192.168.0.2", true)
+	reqA := pa.ioCAR()
+	pa.establish(reqA)
+	pb := n.peer(d, "192.168.0.3", true)
+	reqB := pb.ioCAR()
+	reqB.AR.ActivityTimeoutFactor = 1000 // 100 s
+	respB, err := pb.connect(reqB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := make(chan struct{}, 16)
+	pb.openAlarms(reqB, respB, func(_ bool, nt pnio.AlarmNotification, ep *alarm.Endpoint) {
+		ack := pnio.AckFor(&nt, pnio.Status{})
+		go func() {
+			_ = ep.Send(context.Background(), ack.Append(nil))
+			if nt.Type == pnio.AlarmReleased {
+				released <- struct{}{}
+			}
+		}()
+	})
+	if err := pb.prmEnd(reqB); err != nil {
+		t.Fatal(err)
+	}
+	waitAR(t, d, reqB.AR.ARUUID, ARStateData)
+	if err := pa.release(reqA); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-released:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no Released alarm")
+	}
+	if goroutinesIn("(*Device).runPlugs") == 0 {
+		t.Fatal("nobody waits for PrmEnd (plug)")
+	}
+	if err := pb.release(reqB); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "the wait ended", func() bool { return goroutinesIn("(*Device).runPlugs") == 0 })
 }

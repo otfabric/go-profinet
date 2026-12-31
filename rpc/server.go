@@ -71,8 +71,9 @@ type ServerOptions struct {
 	// DefaultMaxMessage.
 	MaxMessage int
 	// MaxActivities bounds the activities the server keeps state for.
-	// Zero means 64. A new activity beyond it is rejected with
-	// StatusServerTooBusy once no idle activity can be evicted.
+	// Zero means 64. A new activity beyond it takes the place of an idle
+	// one, of the address that has most of them; when none is idle it is
+	// rejected with StatusServerTooBusy.
 	MaxActivities int
 	// Workers bounds the handlers running at the same time; further
 	// complete requests wait for a worker (and are answered WORKING to a
@@ -111,6 +112,7 @@ type serverActivity struct {
 	asm      *reassembly
 	resp     [][]byte
 	addr     net.Addr
+	host     string // hostOf the address that opened it
 	lastSeen time.Time
 	// touched orders the activities by their last use for eviction; the
 	// clock cannot, as two uses can share a timestamp on Windows.
@@ -411,7 +413,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 				return
 			}
 			// A new call on this activity replaces the previous one.
-			*a = serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage)}
+			*a = serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: hostOf(addr)}
 		}
 	} else {
 		if len(s.acts) >= s.opts.MaxActivities && !s.evictLocked() {
@@ -420,7 +422,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 			s.control(addr, h, TypeReject, s.status(h, StatusServerTooBusy))
 			return
 		}
-		a = &serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage)}
+		a = &serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: hostOf(addr)}
 		s.acts[h.Activity] = a
 	}
 	a.addr = addr
@@ -524,23 +526,30 @@ func (s *Server) touch(a *serverActivity) {
 	a.touched = s.clock
 }
 
-// evictLocked removes the idle activity used longest ago.
+// evictLocked removes an idle activity: of the address that holds most of
+// them, the one used longest ago. A peer that opens many activities so
+// loses its own, and not the response another peer may still ask for.
 func (s *Server) evictLocked() bool {
-	var oldest UUID
-	var t uint64
-	found := false
+	idle := map[string]int{}
+	for _, a := range s.acts {
+		if a.state != actExecuting {
+			idle[a.host]++
+		}
+	}
+	var victim UUID
+	var v *serverActivity
 	for id, a := range s.acts {
 		if a.state == actExecuting {
 			continue
 		}
-		if !found || a.touched < t {
-			oldest, t, found = id, a.touched, true
+		if v == nil || idle[a.host] > idle[v.host] || idle[a.host] == idle[v.host] && a.touched < v.touched {
+			victim, v = id, a
 		}
 	}
-	if found {
-		delete(s.acts, oldest)
+	if v != nil {
+		delete(s.acts, victim)
 	}
-	return found
+	return v != nil
 }
 
 func (s *Server) finish(h *Header, a *serverActivity, pkts [][]byte) {

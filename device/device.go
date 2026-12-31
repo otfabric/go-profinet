@@ -363,6 +363,8 @@ type Device struct {
 	arSeq uint64
 	// frameIDs are the FrameIDs of the output CRs and the AR holding each.
 	frameIDs map[uint16]*ar
+	// inputCRs are the destinations and FrameIDs of the input CRs.
+	inputCRs map[inputKey]*ar
 	records  map[recKey][]byte
 	im       IMData
 	diags    map[key][]pnio.DiagnosisItem
@@ -380,6 +382,8 @@ type Device struct {
 	// its last alarm, so a controller receives the reports in the order of
 	// the changes. It is not d.mu: the alarms wait for the network.
 	diagSem chan struct{}
+	// adjustMu orders applyAdjust.
+	adjustMu sync.Mutex
 	// afterDiagChange, when set (tests), runs after a diagnosis operation
 	// changed the state and before it reports it.
 	afterDiagChange func()
@@ -597,6 +601,7 @@ func New(cfg Config) (*Device, error) {
 		ipDHCP:     cfg.IPFromDHCP,
 		ars:        map[rpc.UUID]*ar{},
 		frameIDs:   map[uint16]*ar{},
+		inputCRs:   map[inputKey]*ar{},
 		records:    map[recKey][]byte{},
 		im:         cfg.IM,
 		storeKey:   cfg.StoreKey,

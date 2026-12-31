@@ -506,7 +506,7 @@ func TestCloseAbandonsABlockedCallback(t *testing.T) {
 				case "StateChanged":
 					go func() { _ = d.AbortAR(req.AR.ARUUID) }()
 				case "Save":
-					go func() { _ = d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "late" }) }()
+					go func() { _ = d.writeIM(context.Background(), &ar{}, func(m *IMData) { m.IM1.TagFunction = "late" }) }()
 				}
 				within(t, h.entered, "the callback")
 				within(t, closeDevice(d), "Close")
@@ -614,7 +614,7 @@ func TestCloseFromCallbacks(t *testing.T) {
 			case "WriteRecord":
 				go func() { _ = p.rc.Write(ctx, req.AR.ARUUID, userRecord, []byte{1}) }()
 			case "Save":
-				go func() { _ = d.writeIM(ctx, func(m *IMData) { m.IM1.TagFunction = "close" }) }()
+				go func() { _ = d.writeIM(ctx, &ar{}, func(m *IMData) { m.IM1.TagFunction = "close" }) }()
 			}
 			within(t, returned, "Close from "+site)
 			if took >= closeTimeout/2 {

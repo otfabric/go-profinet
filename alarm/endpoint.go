@@ -658,7 +658,8 @@ func (m *Manager) remove(e *Endpoint) {
 // Malformed returns the number of PDUs that could not be decoded.
 func (m *Manager) Malformed() uint64 { return m.malformed.Load() }
 
-// Unknown returns the number of PDUs for an unknown reference.
+// Unknown returns the number of PDUs for an unknown reference, or from
+// another station or endpoint than the reference's peer.
 func (m *Manager) Unknown() uint64 { return m.unknown.Load() }
 
 // Close stops routing. Endpoints are not closed. It is safe to call more
@@ -686,7 +687,10 @@ func (m *Manager) run(ctx context.Context) {
 		m.mu.Lock()
 		e := m.endpoints[epKey{p.Dst, p.FrameID == pnio.FrameIDAlarmHigh}]
 		m.mu.Unlock()
-		if e == nil || (!e.cfg.RemoteMAC.IsZero() && f.Src != e.cfg.RemoteMAC) {
+		// The source reference names the sender's endpoint: a device sends
+		// the alarm PDUs of all its ARs from one address, and those of
+		// another AR are not this one's.
+		if e == nil || (!e.cfg.RemoteMAC.IsZero() && f.Src != e.cfg.RemoteMAC) || p.Src != e.cfg.RemoteRef {
 			m.unknown.Add(1)
 			continue
 		}

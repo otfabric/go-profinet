@@ -14,11 +14,14 @@ import (
 )
 
 // TestDiagnosisClosedWhileWaiting: a diagnosis operation waiting for
-// its turn (diagSem) ends with ErrClosed when the device closes.
+// its turn (lockDiag) ends with ErrClosed when the device closes.
 func TestDiagnosisClosedWhileWaiting(t *testing.T) {
 	n := newNet(t)
 	d, _ := n.device(nil)
-	d.diagSem <- struct{}{} // an operation in progress
+	_, unlock, err := d.lockDiag(context.Background(), key{1, 1}) // an operation in progress
+	if err != nil {
+		t.Fatal(err)
+	}
 	errc := make(chan error, 1)
 	go func() {
 		errc <- d.AddDiagnosis(context.Background(), 1, 1, pnio.DiagnosisItem{ChannelNumber: 1, ChannelProperties: pnio.ChanDirInput, ErrorType: pnio.ChannelErrLineBreak})
@@ -33,7 +36,7 @@ func TestDiagnosisClosedWhileWaiting(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("AddDiagnosis still waiting after Close")
 	}
-	<-d.diagSem
+	unlock()
 }
 
 // TestOwedDiagnosisCapped: the alarms owed to a submodule are capped at
