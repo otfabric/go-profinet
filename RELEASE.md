@@ -90,6 +90,10 @@ upgrade.
 
 ### Fixed
 
+- **Device:** a Connect right after a Release could be refused, "out of AR
+  resources" with `MaxARs` 1 and "state conflict" with `Config.Authorize`,
+  since the Release is answered before its AR has gone. The Connect now waits
+  for an AR that is ending, at most 1 s.
 - A Released alarm that arrived while an earlier one of the same submodule was
   handled was dropped; the newest one is now handled next.
 - I&M1 to I&M3 texts that are no UTF-8 were changed by a restart with

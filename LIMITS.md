@@ -26,6 +26,7 @@ row says otherwise ([ERRORS.md](ERRORS.md)).
 | RPC handlers at a time | 8; a device lets 6 run application code, one per source | `ServerOptions.Workers` | waits, at most `HandlerTimeout` (30 s), then server too busy | `rpc/server_guard_test.go`, `device` `TestApplicationBudget` |
 | RPC answers of the receiver being sent | 32 | no | not sent; the peer repeats its request | `rpc/reply_test.go` |
 | ARs of a device | `Capabilities.MaxARs`, 2 when zero | the model | Connect refused, out of AR resources | `device/connect_test.go` |
+| A Connect that waits for ARs that are ending | 1 s | no | refused, out of AR resources or state conflict | `device/reconnect_test.go` |
 | Alarms received and not yet handled, per alarm endpoint | 32 | no | not acknowledged; the peer repeats | `alarm` `TestSlowApplication` |
 | Diagnosis alarms owed after a failed send, per submodule | 64 | no | the oldest gives way | `device/diagcover_test.go` |
 | Nesting of MultipleBlockHeader in PDRealData | 4 | no | `ErrMalformed` | `pnio/pdreal_limits_test.go` |

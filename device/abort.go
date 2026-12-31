@@ -142,6 +142,65 @@ func (d *Device) abort(a *ar, reason pnio.AbortReason, notify bool) {
 	}
 }
 
+// endingWait bounds how long a Connect waits for ARs that are ending. A
+// teardown takes milliseconds, and at most 100 ms more to send an abort.
+const endingWait = time.Second
+
+// awaitEnding waits, at most endingWait, for ARs whose teardown runs and
+// which stand in the way of the Connect arb: the one it would replace, and
+// any while MaxARs are there. A Release is answered before the teardown, so
+// a controller may connect again before the AR has left d.ars. An AR that
+// is not ending is not waited for: connect refuses then.
+func (d *Device) awaitEnding(ctx context.Context, arb *pnio.ARBlockReq) {
+	ctx, cancel := context.WithTimeout(ctx, endingWait)
+	defer cancel()
+	for {
+		d.mu.Lock()
+		done := d.endingLocked(arb)
+		d.mu.Unlock()
+		if done == nil {
+			return
+		}
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// endingLocked returns the done channel of an AR that awaitEnding waits
+// for, or nil; d.mu is held.
+func (d *Device) endingLocked(arb *pnio.ARBlockReq) <-chan struct{} {
+	rerun := d.rerunOfLocked(arb)
+	if _, ending := d.tearing[rerun]; ending {
+		return rerun.done
+	}
+	if d.arsBesideLocked(rerun) < d.model.Capabilities.MaxARs {
+		return nil
+	}
+	for a := range d.tearing {
+		// One that has left d.ars holds no place any more.
+		if d.ars[a.uuid] == a {
+			return a.done
+		}
+	}
+	return nil
+}
+
+// arsBesideLocked counts the ARs against MaxARs without rerun, the one a
+// Connect replaces; d.mu is held. Connects in progress count with their
+// reservation, and an AR that one of them replaces does not count as well.
+func (d *Device) arsBesideLocked(rerun *ar) int {
+	count := d.reserved
+	for _, a := range d.ars {
+		if a != rerun && !d.replacing[a] {
+			count++
+		}
+	}
+	return count
+}
+
 // teardown releases what the AR a holds, once, after its abort was
 // admitted; then it reports the end.
 func (d *Device) teardown(a *ar) {

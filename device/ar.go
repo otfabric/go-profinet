@@ -595,6 +595,8 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	epoch := d.epoch
 	d.mu.Unlock()
 
+	d.awaitEnding(ctx, arb)
+
 	// The application decides before anything of an AR this Connect
 	// replaces is touched and before the Connect holds a reservation.
 	asked, decided := (*ar)(nil), d.cfg.Authorize != nil
@@ -634,15 +636,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	// cannot exceed MaxARs between this check and the insertion. Several
 	// IO controllers may connect (shared device): each submodule belongs
 	// to one of them (claimOwnership).
-	// An AR that a Connect in progress replaces counts once: its
-	// replacement holds a reservation already.
-	count := d.reserved
-	for _, a := range d.ars {
-		if a != rerun && !d.replacing[a] {
-			count++
-		}
-	}
-	if count >= d.model.Capabilities.MaxARs {
+	if d.arsBesideLocked(rerun) >= d.model.Capabilities.MaxARs {
 		d.mu.Unlock()
 		return fail(pnio.Code1CMRPC, pnio.CMRPCOutOfARs)
 	}
