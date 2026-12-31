@@ -55,6 +55,10 @@ const maxPlugged = maxCSDU
 // (gsdml.MaxModelRecordOctets).
 const maxRecordOctets = 16 << 20
 
+// maxRecords bounds the parameter records of all plugged submodules
+// together, counted the same way: a record of no octets takes room too.
+const maxRecords = 1 << 16
+
 // Record is a parameter record of a submodule.
 type Record struct {
 	// Index is the record index: 0..0x7FFF for user records, 0xB000..0xBFFF
@@ -301,7 +305,7 @@ func (d *Device) ModuleTypes() []Module {
 // its identity submodule and its submodules in API 0, IO lengths the C_SDU can carry, records in the
 // user range. Two bounds come before the work on the submodules: at most
 // 1440 plugged submodules, which is what a C_SDU carries, and at most
-// 16 MiB of parameter records in the plugged submodules together.
+// 65 536 parameter records of 16 MiB in the plugged submodules together.
 func (d *Device) Validate() error {
 	bad := func(format string, a ...any) error {
 		return fmt.Errorf("model: %w: "+format, append([]any{profinet.ErrInvalidConfig}, a...)...)
@@ -339,9 +343,12 @@ func (d *Device) Validate() error {
 		return bad("more than %d plugged submodules: a C_SDU cannot carry them", maxPlugged)
 	}
 	mods := d.modules()
-	octets := 0
+	octets, records := 0, 0
 	for _, m := range mods {
 		for i := range m.mod.Submodules {
+			if records += len(m.mod.Submodules[i].Records); records > maxRecords {
+				return bad("more than %d parameter records in the plugged submodules", maxRecords)
+			}
 			for _, r := range m.mod.Submodules[i].Records {
 				if octets += int(r.Length); octets > maxRecordOctets {
 					return bad("parameter records of more than %d octets in the plugged submodules", maxRecordOctets)

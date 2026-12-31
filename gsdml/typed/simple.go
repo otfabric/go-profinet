@@ -5,7 +5,6 @@ package typed
 import (
 	"encoding/base64"
 	"fmt"
-	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -319,9 +318,9 @@ func valueLength(b builtin, v string) int {
 func equalValue(b builtin, x, y string) bool {
 	switch {
 	case b.numeric():
-		rx, okx := new(big.Rat).SetString(trimPlus(collapse(x)))
-		ry, oky := new(big.Rat).SetString(trimPlus(collapse(y)))
-		return okx && oky && rx.Cmp(ry) == 0
+		dx, okx := parseDecimal(collapse(x))
+		dy, oky := parseDecimal(collapse(y))
+		return okx && oky && dx.cmp(dy) == 0
 	case b.floating():
 		fx, ex := parseXSDFloat(collapse(x))
 		fy, ey := parseXSDFloat(collapse(y))
@@ -385,7 +384,7 @@ func bounds(t *simpleSpec, b builtin, v string) error {
 	if !b.numeric() {
 		return fmt.Errorf("bounds on %s are not implemented", b)
 	}
-	r, ok := new(big.Rat).SetString(trimPlus(v))
+	r, ok := parseDecimal(v)
 	if !ok {
 		return fmt.Errorf("%q is not a number", v)
 	}
@@ -393,11 +392,11 @@ func bounds(t *simpleSpec, b builtin, v string) error {
 		if t.has&bit == 0 {
 			return nil
 		}
-		l, good := new(big.Rat).SetString(trimPlus(collapse(lim)))
+		l, good := parseDecimal(collapse(lim))
 		if !good {
 			return fmt.Errorf("bound %q is not a number", lim)
 		}
-		if !ok(r.Cmp(l)) {
+		if !ok(r.cmp(l)) {
 			return fmt.Errorf("%s is %s %s", v, rel, collapse(lim))
 		}
 		return nil
@@ -544,16 +543,14 @@ func checkInteger(b builtin, v string) error {
 	if !ok {
 		return nil
 	}
-	n, _ := new(big.Int).SetString(trimPlus(v), 10)
+	n, _ := parseDecimal(v)
 	if r[0] != "" {
-		lo, _ := new(big.Int).SetString(r[0], 10)
-		if n.Cmp(lo) < 0 {
+		if lo, _ := parseDecimal(r[0]); n.cmp(lo) < 0 {
 			return fmt.Errorf("%s is out of the range of %s", v, b)
 		}
 	}
 	if r[1] != "" {
-		hi, _ := new(big.Int).SetString(r[1], 10)
-		if n.Cmp(hi) > 0 {
+		if hi, _ := parseDecimal(r[1]); n.cmp(hi) > 0 {
 			return fmt.Errorf("%s is out of the range of %s", v, b)
 		}
 	}

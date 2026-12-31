@@ -86,6 +86,56 @@ type conv struct {
 	// budget is what is left of MaxModelRecordOctets for the records of
 	// the modules still to convert.
 	budget int
+	// valueItems are the ValueItems by ID, and values their assignments
+	// as fields have them, each made at the first lookup.
+	valueItems map[string]*ValueItem
+	values     map[string][]ParameterValue
+	// placements are the default subslots NewConfiguration keeps so far.
+	placements int
+	// modules are the modules converted so far: each is converted once,
+	// whatever number of references and device access points name it.
+	modules map[*ModuleItem]*convertedModule
+}
+
+// convertedModule is a module converted on its own, with the whole
+// MaxModelRecordOctets.
+type convertedModule struct {
+	mod    model.Module
+	octets int
+	// err is why it does not convert.
+	err error
+	// subErr is the error of its configurable submodules
+	// (moduleSubmodules).
+	subErr error
+}
+
+// module converts a module, once.
+func (c *conv) module(mi *ModuleItem) *convertedModule {
+	if m := c.modules[mi]; m != nil {
+		return m
+	}
+	left := c.budget
+	c.budget = MaxModelRecordOctets
+	m := &convertedModule{}
+	m.mod, m.err = c.toModule(mi)
+	c.budget = left
+	if m.err == nil {
+		m.octets = recordOctets(m.mod.Submodules)
+		m.subErr = moduleSubmodules(mi)
+	}
+	if c.modules == nil {
+		c.modules = map[*ModuleItem]*convertedModule{}
+	}
+	c.modules[mi] = m
+	return m
+}
+
+// charge takes the records of a module type from the budget of a model.
+func (c *conv) charge(m *convertedModule) error {
+	if c.budget -= m.octets; c.budget < 0 {
+		return fmt.Errorf("gsdml: %w: parameter records of more than %d octets", profinet.ErrResourceExhausted, MaxModelRecordOctets)
+	}
+	return nil
 }
 
 func newConv(doc *Document) *conv { return &conv{doc: doc, budget: MaxModelRecordOctets} }
@@ -129,6 +179,18 @@ func recordOctets(subs []model.Submodule) int {
 		for _, r := range subs[i].Records {
 			n += int(r.Length)
 		}
+	}
+	return n
+}
+
+// maxPluggedRecords bounds the parameter records of the plugged submodules
+// of a configuration, as model.Device.Validate does.
+const maxPluggedRecords = 1 << 16
+
+func recordCount(subs []model.Submodule) int {
+	n := 0
+	for i := range subs {
+		n += len(subs[i].Records)
 	}
 	return n
 }
@@ -348,29 +410,27 @@ func (c *conv) addModules(m *model.Device, dap *DeviceAccessPointItem) (*model.D
 	plugged := recordOctets(m.DAP.Submodules)
 	if dap.UseableModules != nil {
 		used := map[uint16]bool{}
-		converted := map[string]model.Module{}
-		octets := map[string]int{}
-		// subErr is a module's moduleSubmodules error: a malformed one
-		// fails the DAP; an unsupported one fails it where the module is
-		// plugged and leaves it out of the catalog otherwise.
-		subErr := map[string]error{}
+		charged := map[*ModuleItem]bool{}
 		for _, r := range dap.UseableModules.ModuleItemRefs {
 			mi := modules[collapseSpace(r.ModuleItemTarget)]
 			if mi == nil {
 				return nil, bad("ModuleItemRef %q: no such module", r.ModuleItemTarget)
 			}
 			// A module several references name is converted once.
-			mod, ok := converted[r.ModuleItemTarget]
-			if !ok {
-				var err error
-				if mod, err = c.toModule(mi); err != nil {
+			cm := c.module(mi)
+			if cm.err != nil {
+				return nil, cm.err
+			}
+			if !charged[mi] {
+				charged[mi] = true
+				if err := c.charge(cm); err != nil {
 					return nil, err
 				}
-				converted[r.ModuleItemTarget] = mod
-				octets[r.ModuleItemTarget] = recordOctets(mod.Submodules)
-				subErr[r.ModuleItemTarget] = moduleSubmodules(mi)
 			}
-			se := subErr[r.ModuleItemTarget]
+			// A malformed reference to a configurable submodule fails the
+			// DAP; an unsupported one fails it where the module is plugged
+			// and leaves it out of the catalog otherwise.
+			se := cm.subErr
 			if se != nil && !errors.Is(se, profinet.ErrUnsupported) {
 				return nil, se
 			}
@@ -386,13 +446,13 @@ func (c *conv) addModules(m *model.Device, dap *DeviceAccessPointItem) (*model.D
 					return nil, se
 				}
 				used[uint16(s)] = true
-				if plugged += octets[r.ModuleItemTarget]; plugged > MaxModelRecordOctets {
+				if plugged += cm.octets; plugged > MaxModelRecordOctets {
 					return nil, fmt.Errorf("gsdml: %w: parameter records of more than %d octets in the plugged modules", profinet.ErrResourceExhausted, MaxModelRecordOctets)
 				}
-				m.Slots = append(m.Slots, model.Slot{Number: uint16(s), Module: mod})
+				m.Slots = append(m.Slots, model.Slot{Number: uint16(s), Module: cm.mod})
 			}
 			if se == nil {
-				m.Catalog = append(m.Catalog, mod)
+				m.Catalog = append(m.Catalog, cm.mod)
 			}
 		}
 		sort.Slice(m.Slots, func(i, j int) bool { return m.Slots[i].Number < m.Slots[j].Number })

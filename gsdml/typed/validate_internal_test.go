@@ -350,12 +350,9 @@ func TestBuildErrors(t *testing.T) {
 			t.Fatalf("validOrder(%v)", o)
 		}
 	}
-	defer func() {
-		if recover() == nil {
-			t.Fatal("position: no panic")
-		}
-	}()
-	position(0x10000, 1)
+	if got := position(3, 1<<17); got != (pos{f: 3, i: 1<<17 - 1}) {
+		t.Fatalf("position: %v", got)
+	}
 }
 
 func TestEscapes(t *testing.T) {

@@ -64,6 +64,12 @@ const (
 	// maxIssues is the number of Issues Open lists; one more then says
 	// how many it left out.
 	maxIssues = 1 << 14
+	// maxIssueText is the longest text of the package an Issue quotes, in
+	// octets.
+	maxIssueText = 512
+	// maxResolvedOctets bounds the resolved targets of the relationships
+	// that name no part, in octets.
+	maxResolvedOctets = 16 << 20
 )
 
 // Options bound what Open reads. A zero field takes its default.
@@ -192,6 +198,8 @@ type Package struct {
 	// package model; omitted counts the issues beyond maxIssues.
 	elements int
 	omitted  int
+	// resolved is what is left of maxResolvedOctets.
+	resolved int
 }
 
 func errMalformed(format string, a ...any) error {
@@ -207,7 +215,23 @@ func (p *Package) issue(part, format string, a ...any) {
 		p.omitted++
 		return
 	}
-	p.Issues = append(p.Issues, Issue{Part: part, Message: fmt.Sprintf(format, a...)})
+	for i, v := range a {
+		switch v := v.(type) {
+		case string:
+			a[i] = clip(v)
+		case error:
+			a[i] = clip(v.Error())
+		}
+	}
+	p.Issues = append(p.Issues, Issue{Part: clip(part), Message: fmt.Sprintf(format, a...)})
+}
+
+// clip shortens a text of the package for an Issue.
+func clip(s string) string {
+	if len(s) <= maxIssueText {
+		return s
+	}
+	return s[:maxIssueText] + "..."
 }
 
 // startTags counts the start tags of an XML text: every '<' that is not
@@ -302,7 +326,7 @@ func open(r io.ReaderAt, size int64, opts Options, elements int) (*Package, erro
 	if opts.MaxRatio > 0 {
 		maxRatio = uint64(opts.MaxRatio)
 	}
-	p := &Package{Comment: zr.Comment, byName: map[string]*entry{}, elements: elements}
+	p := &Package{Comment: zr.Comment, byName: map[string]*entry{}, elements: elements, resolved: maxResolvedOctets}
 	seen := map[string]string{}
 	var total int64
 	var ctypes *entry

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/otfabric/go-profinet"
+	"github.com/otfabric/go-profinet/pnio"
 )
 
 // allocated returns the octets fn allocates (runtime.MemStats.TotalAlloc).
@@ -214,5 +215,37 @@ func TestEachPositions(t *testing.T) {
 	d.Each(func(PluggedSubmodule) { count++ })
 	if count != len(d.DAP.Submodules) {
 		t.Fatalf("%d submodules", count)
+	}
+}
+
+// TestValidateRecordBound: Validate takes maxRecords parameter records in
+// the plugged submodules, and refuses one more.
+func TestValidateRecordBound(t *testing.T) {
+	const each = 1 << 10
+	recs := make([]Record, each)
+	for i := range recs {
+		recs[i].Index = pnio.Index(i)
+	}
+	for _, extra := range []int{0, 1} {
+		d := validDevice()
+		d.Slots, d.Catalog = nil, nil
+		had := 0
+		for i := range d.DAP.Submodules {
+			had += len(d.DAP.Submodules[i].Records)
+		}
+		for i := range maxRecords / each {
+			n := each
+			if i == 0 {
+				n -= had
+			}
+			m := Module{IdentNumber: 5, Submodules: []Submodule{{Subslot: 1, IdentNumber: 1, Records: recs[:n]}}}
+			d.Slots = append(d.Slots, Slot{Number: uint16(i + 1), Module: m})
+		}
+		if extra > 0 {
+			d.Slots = append(d.Slots, Slot{Number: 1000, Module: Module{IdentNumber: 5, Submodules: []Submodule{{Subslot: 1, IdentNumber: 1, Records: recs[:extra]}}}})
+		}
+		if err := d.Validate(); (err != nil) != (extra > 0) || err != nil && !errors.Is(err, profinet.ErrInvalidConfig) {
+			t.Errorf("%d records over the bound: %v", extra, err)
+		}
 	}
 }

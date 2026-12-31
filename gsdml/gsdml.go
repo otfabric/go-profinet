@@ -73,10 +73,13 @@ func Parse(r io.Reader) (*Document, error) {
 	return ParseBytes(data)
 }
 
-// ParseBytes reads a GSDML document from data. A document with more than
-// 1 048 576 elements is refused with an error matching
+// ParseBytes reads a GSDML document from data. A document larger than
+// MaxDocumentSize, or with more than 1 048 576 elements, is refused with an error matching
 // profinet.ErrResourceExhausted before it is decoded.
 func ParseBytes(data []byte) (*Document, error) {
+	if len(data) > MaxDocumentSize {
+		return nil, fmt.Errorf("gsdml: %w: document larger than %d octets", profinet.ErrResourceExhausted, MaxDocumentSize)
+	}
 	return parseBytes(data, maxElements)
 }
 
@@ -386,6 +389,8 @@ type validator struct {
 	// conv describes the parameter records for the record rules, as
 	// SubmoduleParameters does; nil until the semantic rules run.
 	conv *conv
+	// sets are the values of the ValueItems for the record rules.
+	sets *valueSets
 	// schema: the schema of the document's version decides structure
 	// (CheckBytes), so the catalog's structural and unknown-content
 	// issues are not listed.

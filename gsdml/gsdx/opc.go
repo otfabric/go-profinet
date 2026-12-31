@@ -225,8 +225,17 @@ func (p *Package) resolveTarget(relsPart string, base *url.URL, r Relationship) 
 	}
 	res := base.ResolveReference(ref)
 	name := res.EscapedPath()
-	if _, ok := p.Part(name); !ok {
+	if part, ok := p.Part(name); ok {
+		if part.Name == name {
+			return part.Name // no copy of its own
+		}
+	} else {
 		p.issue(relsPart, "relationship %q: target %s does not exist", r.ID, name)
+	}
+	if p.resolved -= len(name); p.resolved < 0 {
+		p.resolved = 0
+		p.issue(relsPart, "relationship %q: target not resolved: more than %d octets of resolved targets", r.ID, maxResolvedOctets)
+		return ""
 	}
 	return name
 }

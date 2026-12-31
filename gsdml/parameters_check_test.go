@@ -534,7 +534,15 @@ func TestParameterValueItem(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if is := f.valueItemIssues(ranges, ref, make([]byte, 8)); len(is) != c.issues {
+		set, ok := newValueSets().of(&f, ref, make([]byte, 8))
+		if !ok {
+			t.Fatal("no set")
+		}
+		is := set.bad
+		if f.AllowedValues != "" && !isStringType(f.DataType) && !set.subset(&f, ranges) {
+			is = append(is, "no subset")
+		}
+		if len(is) != c.issues {
 			t.Errorf("%s %q %v: %v", c.t, c.allowed, c.values, is)
 		}
 	}

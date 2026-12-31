@@ -9,7 +9,7 @@ import (
 )
 
 func TestCheckBuiltin(t *testing.T) {
-	scope := &Node{ns: map[string]string{"p": "urn:p"}}
+	scope := &Node{ns: &nsScope{decl: map[string]string{"p": "urn:p"}}}
 	cases := []struct {
 		b    builtin
 		v    string

@@ -328,6 +328,10 @@ func (v *validator) checkSubmodules(path func() string, items []*VirtualSubmodul
 	}
 }
 
+// afterRecord, when a test set it, is called with what checkRecords keeps
+// of the records checked so far.
+var afterRecord func(kept []ParameterRecord)
+
 // checkRecords applies the record rules to the parameter records of a
 // submodule (checkSubmodules runs after semantic made v.conv), described as
 // SubmoduleParameters describes them: a record SubmoduleParameters refuses
@@ -350,10 +354,15 @@ func (v *validator) checkRecords(path func() string, items []*ParameterRecordDat
 			v.add(base+"ParameterRecordDataItem["+clip(r.Index)+"]", SeverityError, RuleParameterRecord, "%s", err.Error())
 			continue
 		}
-		for _, i := range pr.Check() {
+		for _, i := range pr.check(v.sets) {
 			v.add(base+i.Path, i.Severity, i.Rule, "%s", i.Message)
 		}
-		recs = append(recs, pr)
+		// Only what sequenceIssues reads: the octets, fields and values of
+		// a record go once it is checked.
+		recs = append(recs, ParameterRecord{Index: pr.Index, Name: pr.Name, TransferSequence: pr.TransferSequence})
+		if afterRecord != nil {
+			afterRecord(recs)
+		}
 	}
 	var seq []Issue
 	_ = sequenceIssues(path(), recs, &seq) // the error repeats its issue
@@ -434,7 +443,7 @@ func semantic(doc *Document, v *validator) {
 		return
 	}
 	ap := doc.ProfileBody.ApplicationProcess
-	v.conv = newConv(doc)
+	v.conv, v.sets = newConv(doc), newValueSets()
 	const root = "ISO15745Profile/ProfileBody/ApplicationProcess"
 	if ml := ap.ModuleList; ml != nil {
 		idents := map[string]string{}

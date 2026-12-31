@@ -5,6 +5,8 @@ package typed
 import (
 	"encoding/xml"
 	"fmt"
+
+	profinet "github.com/otfabric/go-profinet"
 )
 
 // The generated build and encode functions are straight-line code over
@@ -104,6 +106,9 @@ func parseIntN[T ~int8 | ~int16 | ~int32 | ~int64](v string) (T, error) {
 func parseLexical[T ~string](v string) (T, error) {
 	s := collapse(v)
 	var zero T
+	if len(s) > maxDigits {
+		return zero, fmt.Errorf("%w: a number of more than %d digits", profinet.ErrResourceExhausted, maxDigits)
+	}
 	re := reInteger
 	if _, ok := any(zero).(Decimal); ok {
 		re = reDecimal
@@ -204,16 +209,15 @@ func effectiveOrder(order []pos, lens []int) []pos {
 	var out []pos
 	for f, n := range lens {
 		for i := 0; i < n; i++ {
-			out = append(out, pos{f: uint16(f), i: uint16(i)})
+			out = append(out, pos{f: uint16(f), i: uint32(i)})
 		}
 	}
 	return out
 }
 
-// position records an element's place for an order record.
+// position records an element's place for an order record: f is a field
+// number of the generated code, n the elements the field has so far, no
+// more than MaxElements.
 func position(f, n int) pos {
-	if f > 0xFFFF || n > 0xFFFF {
-		panic(fmt.Sprintf("typed: order position %d/%d out of range", f, n))
-	}
-	return pos{f: uint16(f), i: uint16(n - 1)}
+	return pos{f: uint16(f), i: uint32(n - 1)}
 }

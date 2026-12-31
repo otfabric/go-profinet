@@ -132,13 +132,14 @@ const maxAllowedValues = 4096
 // record ToModel refuses as malformed. A field without a verified encoding
 // is not an error: it is not Encodable, and its record has no Default.
 func SubmoduleParameters(doc *Document, dapID string, moduleIdent, submoduleIdent uint32) ([]ParameterRecord, error) {
-	recs, _, err := submoduleParameters(doc, dapID, moduleIdent, submoduleIdent)
+	recs, _, err := newConv(doc).submoduleParameters(dapID, moduleIdent, submoduleIdent)
 	return recs, err
 }
 
 // submoduleParameters is SubmoduleParameters, with the owner's reference
 // when the submodule is a configurable one (nil for a virtual one).
-func submoduleParameters(doc *Document, dapID string, moduleIdent, submoduleIdent uint32) ([]ParameterRecord, *configurableRef, error) {
+func (c *conv) submoduleParameters(dapID string, moduleIdent, submoduleIdent uint32) ([]ParameterRecord, *configurableRef, error) {
+	doc := c.doc
 	if doc.ProfileBody == nil || doc.ProfileBody.ApplicationProcess == nil || doc.ProfileBody.ApplicationProcess.DeviceAccessPointList == nil {
 		return nil, nil, fmt.Errorf("gsdml: %w: no device access point", profinet.ErrMalformed)
 	}
@@ -163,7 +164,6 @@ func submoduleParameters(doc *Document, dapID string, moduleIdent, submoduleIden
 	} else {
 		return nil, nil, fmt.Errorf("gsdml: device access point %s: module 0x%08X: %w", clip(dap.ID), moduleIdent, profinet.ErrNotFound)
 	}
-	c := newConv(doc)
 	if subs != nil {
 		for _, vs := range subs.VirtualSubmoduleItems {
 			if id, err := ParseUint32(vs.SubmoduleIdentNumber); err != nil || id != submoduleIdent {
@@ -342,25 +342,36 @@ func (c *conv) parameterField(r *Ref) (ParameterField, error) {
 
 // valueTexts returns the assignments of the ValueItem with ID id; found is
 // false when the file has no such ValueItem. A ValueItem without
-// Assignments is found and has none.
+// Assignments is found and has none. The fields that name one ValueItem
+// share the values.
 func (c *conv) valueTexts(id string) (out []ParameterValue, found bool) {
-	ap := c.doc.ProfileBody.ApplicationProcess
-	if ap.ValueList == nil {
+	if c.values == nil {
+		c.values = map[string][]ParameterValue{}
+	}
+	if out, found = c.values[id]; found {
+		return out, true
+	}
+	if c.valueItems == nil {
+		c.valueItems = map[string]*ValueItem{}
+		if vl := c.doc.ProfileBody.ApplicationProcess.ValueList; vl != nil {
+			for _, vi := range vl.ValueItems {
+				if k := collapseSpace(vi.ID); c.valueItems[k] == nil {
+					c.valueItems[k] = vi // the first of an ID
+				}
+			}
+		}
+	}
+	vi := c.valueItems[id]
+	if vi == nil {
 		return nil, false
 	}
-	for _, vi := range ap.ValueList.ValueItems {
-		if collapseSpace(vi.ID) != id {
-			continue
-		}
-		if vi.Assignments == nil {
-			return nil, true
-		}
+	if vi.Assignments != nil {
 		for _, a := range vi.Assignments.Assigns {
 			out = append(out, ParameterValue{Content: a.Content, Text: c.text(a.TextID)})
 		}
-		return out, true
 	}
-	return nil, false
+	c.values[id] = out
+	return out, true
 }
 
 // Field returns the index of the field with ID key, or else of the only
@@ -685,7 +696,11 @@ const maxRecordIssues = 1024
 // verified encoding; it checks a record from elsewhere (its JSON) in full.
 // The issues' Path is "ParameterRecordDataItem[index]/Ref[i]" or
 // ".../Const[k]", with i and k counted from 0.
-func (r *ParameterRecord) Check() []Issue {
+func (r *ParameterRecord) Check() []Issue { return r.check(newValueSets()) }
+
+// check is Check with the sets of the values its fields name, which the
+// records of one document share.
+func (r *ParameterRecord) check(sets *valueSets) []Issue {
 	path := fmt.Sprintf("ParameterRecordDataItem[%d]", r.Index)
 	var out []Issue
 	more := 0
@@ -761,12 +776,23 @@ func (r *ParameterRecord) Check() []Issue {
 		if f.ValueItemMissing {
 			add(i, SeverityError, RuleParameterAllowedValues, "field %q: ValueItemTarget %q names no ValueItem of the file", clip(f.Name), clip(f.ValueItem))
 		}
-		if f.AllowedValues == "" && len(f.Values) > 0 && !f.assigned(f.Default) {
+		values, ok := sets.of(f, ref, scratch)
+		if !ok {
+			add(i, SeverityUnvalidated, RuleParameterAllowedValues, "field %q: the values of its ValueItem are not compared: more than %d in the file", clip(f.Name), maxValueChecks)
+			continue
+		}
+		if f.AllowedValues == "" && len(f.Values) > 0 && !values.assigned(f, f.Default) {
 			add(i, SeverityWarning, RuleParameterDefault, "DefaultValue %q of field %q is not one of the values of its ValueItem", clip(f.Default), clip(f.Name))
 		}
 		if aerr == nil {
-			for _, msg := range f.valueItemIssues(ranges, ref, scratch) {
+			for _, msg := range values.bad {
 				add(i, SeverityError, RuleParameterAllowedValues, "field %q: %s", clip(f.Name), msg)
+			}
+			more += values.more
+			if len(f.Values) > 0 && f.AllowedValues != "" && !isStringType(f.DataType) && !values.subset(f, ranges) {
+				// AllowedValues must be a subset of the values of the
+				// ValueItem (Table D.31).
+				add(i, SeverityError, RuleParameterAllowedValues, "field %q: AllowedValues %q is not a subset of the values of the field's ValueItem", clip(f.Name), clip(f.AllowedValues))
 			}
 		}
 	}
@@ -870,76 +896,6 @@ func (f *ParameterField) assigned(value string) bool {
 		}
 	}
 	return false
-}
-
-// maxSubsetValues bounds the integers of an AllowedValues range that
-// Check compares with a ValueItem one by one: a range of more integers
-// than the ValueItem has values is not a subset whatever they are.
-const maxSubsetValues = 1 << 16
-
-// valueItemIssues reports the Contents of a field's ValueItem that are no
-// value of its DataType, and, with an AllowedValues, the allowed values the
-// ValueItem does not assign: AllowedValues must be a subset of the values
-// of the ValueItem (Table D.31). It returns the messages.
-//
-// Each Content is written through the field's encoder into scratch, a
-// record of the field's record, so that it is checked for the field's type
-// and width as Set checks a value: 300 is no Unsigned8, -1 no unsigned
-// value, 2 no Bit.
-func (f *ParameterField) valueItemIssues(ranges []valueRange, ref *Ref, scratch []byte) []string {
-	if len(f.Values) == 0 {
-		return nil
-	}
-	var out []string
-	set := make(map[string]bool, len(f.Values))
-	for _, a := range f.Values {
-		if err := putRef(scratch, ref, a.Content, "ValueItem value"); err != nil {
-			out = append(out, fmt.Sprintf("ValueItem value %q is no value of the field: %v", clip(a.Content), err))
-			continue
-		}
-		if c, ok := f.numeric(a.Content); ok {
-			set[c.RatString()] = true
-		}
-	}
-	if f.AllowedValues == "" || isStringType(f.DataType) {
-		return out
-	}
-	for _, r := range ranges {
-		if !f.rangeAssigned(r, set) {
-			out = append(out, fmt.Sprintf("AllowedValues %q is not a subset of the values of the field's ValueItem", clip(f.AllowedValues)))
-			break
-		}
-	}
-	return out
-}
-
-// rangeAssigned reports whether every value of an AllowedValues range is in
-// set, the ValueItem's values: for an integer field each integer from lo to
-// hi, for a float field a single value.
-func (f *ParameterField) rangeAssigned(r valueRange, set map[string]bool) bool {
-	if f.DataType == DataTypeFloat32 || f.DataType == DataTypeFloat64 {
-		return r.lo.Cmp(r.hi) == 0 && set[r.lo.RatString()]
-	}
-	// The integers from ceil(lo) to floor(hi); big.Int.Div rounds toward
-	// minus infinity for a positive divisor, and a Rat's is positive.
-	lo := new(big.Int).Div(r.lo.Num(), r.lo.Denom())
-	if !r.lo.IsInt() {
-		lo.Add(lo, big.NewInt(1))
-	}
-	hi := new(big.Int).Div(r.hi.Num(), r.hi.Denom())
-	n := new(big.Int).Sub(hi, lo)
-	if n.Sign() < 0 {
-		return true // an empty range
-	}
-	if !n.IsInt64() || n.Int64() >= int64(len(set)) || n.Int64() >= maxSubsetValues {
-		return false
-	}
-	for v := new(big.Int).Set(lo); v.Cmp(hi) <= 0; v.Add(v, big.NewInt(1)) {
-		if !set[v.String()] {
-			return false
-		}
-	}
-	return true
 }
 
 // inAllowed reports whether a value is in ranges. An integer, Bit,

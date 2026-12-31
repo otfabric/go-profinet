@@ -1,0 +1,401 @@
+// SPDX-License-Identifier: MIT
+
+package gsdml
+
+import (
+	"errors"
+	"fmt"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/otfabric/go-profinet"
+	"github.com/otfabric/go-profinet/model"
+)
+
+// limitDoc is a document of one device access point: its attributes and
+// module references, the module list, the submodule list and the value
+// list.
+type limitDoc struct {
+	dapAttrs, dapRefs, dapSubs      string
+	daps                            int
+	modules, submodules, valueLists string
+}
+
+func (l limitDoc) parse(t *testing.T) (*Document, int) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString(docHead + `<ProfileBody><DeviceIdentity VendorID="0x1" DeviceID="0x2"/><ApplicationProcess><DeviceAccessPointList>`)
+	for i := range max(l.daps, 1) {
+		fmt.Fprintf(&b, `<DeviceAccessPointItem ID="D%d" ModuleIdentNumber="0x99" PhysicalSlots="0..32767" %s>`, i, l.dapAttrs)
+		b.WriteString(`<UseableModules>` + l.dapRefs + `</UseableModules>` + l.dapSubs)
+		b.WriteString(`<VirtualSubmoduleList><VirtualSubmoduleItem ID="V" SubmoduleIdentNumber="0x1"/></VirtualSubmoduleList></DeviceAccessPointItem>`)
+	}
+	b.WriteString(`</DeviceAccessPointList><ModuleList>` + l.modules + `</ModuleList><SubmoduleList>` + l.submodules + `</SubmoduleList><ValueList>` + l.valueLists + `</ValueList></ApplicationProcess></ProfileBody></ISO15745Profile>`)
+	return mustParse(t, []byte(b.String())), b.Len()
+}
+
+// moduleXML is a module with one virtual submodule, its records and its
+// configurable submodules.
+func moduleXML(id string, ident int, records, refs string) string {
+	return fmt.Sprintf(`<ModuleItem ID="%s" ModuleIdentNumber="0x%x"><VirtualSubmoduleList><VirtualSubmoduleItem ID="S" SubmoduleIdentNumber="0x2"><RecordDataList>%s</RecordDataList></VirtualSubmoduleItem></VirtualSubmoduleList><UseableSubmodules>%s</UseableSubmodules></ModuleItem>`, id, ident, records, refs)
+}
+
+const bigRecord = `<ParameterRecordDataItem Index="1" Length="65535"/>`
+
+// held returns the octets that stay in use for what fn returns.
+func held[T any](t *testing.T, fn func() T) uint64 {
+	t.Helper()
+	var m0, m1 runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&m0)
+	v := fn()
+	runtime.GC()
+	runtime.ReadMemStats(&m1)
+	runtime.KeepAlive(v)
+	if m1.HeapAlloc < m0.HeapAlloc {
+		return 0
+	}
+	return m1.HeapAlloc - m0.HeapAlloc
+}
+
+func must[T any](t *testing.T) func(v T, err error) T {
+	return func(v T, err error) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+// TestReferencesShareAModule: a module or a submodule with a large record
+// is converted once and held once, however many references name it.
+func TestReferencesShareAModule(t *testing.T) {
+	const refs = 200
+	var allowed, spaced, subs strings.Builder
+	for i := range refs {
+		allowed.WriteString(`<ModuleItemRef ModuleItemTarget="M" AllowedInSlots="1..100"/>`)
+		fmt.Fprintf(&spaced, `<ModuleItemRef ModuleItemTarget="M%s" AllowedInSlots="1..100"/>`, strings.Repeat(" ", i))
+		subs.WriteString(`<SubmoduleItemRef SubmoduleItemTarget="C" AllowedInSubslots="2..100"/>`)
+	}
+	sub := `<SubmoduleItem ID="C" SubmoduleIdentNumber="0x3"><RecordDataList>` + bigRecord + `</RecordDataList></SubmoduleItem>`
+	const limit = 3 << 20 // the references alone would be 200 records of 64 KiB, 12.5 MiB
+	for name, l := range map[string]limitDoc{
+		"one target":          {dapRefs: allowed.String(), modules: moduleXML("M", 5, bigRecord, "")},
+		"targets with spaces": {dapRefs: spaced.String(), modules: moduleXML("M", 5, bigRecord, "")},
+		"submodules":          {dapRefs: `<ModuleItemRef ModuleItemTarget="M" AllowedInSlots="1..100"/>`, modules: moduleXML("M", 5, "", subs.String()), submodules: sub},
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc, _ := l.parse(t)
+			if n := held(t, func() *model.Device { return must[*model.Device](t)(ToModel(doc, "")) }); n > limit {
+				t.Errorf("ToModel holds %d octets", n)
+			}
+			cfg := must[*Configuration](t)(NewConfiguration(doc, ""))
+			if n := held(t, func() *Configuration { return must[*Configuration](t)(NewConfiguration(doc, "")) }); n > limit {
+				t.Errorf("NewConfiguration holds %d octets", n)
+			}
+			if n := held(t, func() *model.Device { return must[*model.Device](t)(cfg.Resolve()) }); n > limit {
+				t.Errorf("Resolve holds %d octets", n)
+			}
+			if n := held(t, cfg.Modules); n > limit {
+				t.Errorf("Modules holds %d octets", n)
+			}
+			// What the caller does with a result does not reach the
+			// configuration.
+			a := cfg.Modules()
+			for _, m := range a {
+				for _, s := range append(append([]model.Submodule{}, m.Module.Submodules...), optionSubmodules(m.Submodules)...) {
+					for _, r := range s.Records {
+						r.Default[0] = 0xEE
+					}
+				}
+			}
+			for _, m := range cfg.Modules() {
+				for _, s := range append(append([]model.Submodule{}, m.Module.Submodules...), optionSubmodules(m.Submodules)...) {
+					for _, r := range s.Records {
+						if r.Default[0] != 0 {
+							t.Fatal("the configuration changed")
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func optionSubmodules(os []SubmoduleOption) []model.Submodule {
+	var out []model.Submodule
+	for _, o := range os {
+		out = append(out, o.Submodule)
+	}
+	return out
+}
+
+// TestAnalyzeModelsShares: the reports of many device access points hold
+// a module they share once, and what they hold together is bounded.
+func TestAnalyzeModelsShares(t *testing.T) {
+	doc, _ := limitDoc{daps: 200, dapRefs: `<ModuleItemRef ModuleItemTarget="M" AllowedInSlots="1..100"/>`, modules: moduleXML("M", 5, bigRecord, "")}.parse(t)
+	if n := held(t, func() []ModelReport { return must[[]ModelReport](t)(AnalyzeModels(doc)) }); n > 3<<20 {
+		t.Errorf("AnalyzeModels holds %d octets", n)
+	}
+
+	// 200 modules of 64 KiB are 12.5 MiB. Counted again for each of the
+	// eight access points they would exceed maxAnalyzedOctets.
+	var refs, mods strings.Builder
+	for i := range 200 {
+		fmt.Fprintf(&refs, `<ModuleItemRef ModuleItemTarget="M%d" AllowedInSlots="1..100"/>`, i)
+		mods.WriteString(moduleXML(fmt.Sprintf("M%d", i), 10+i, bigRecord, ""))
+	}
+	doc, _ = limitDoc{daps: 8, dapRefs: refs.String(), modules: mods.String()}.parse(t)
+	reps := must[[]ModelReport](t)(AnalyzeModels(doc))
+	for _, r := range reps {
+		if r.Outcome != OutcomeConverted {
+			t.Fatalf("DAP %s: %s %s", r.DAP, r.Outcome, r.Error)
+		}
+	}
+}
+
+// TestAnalyzeModelsLimit: beyond maxAnalyzedOctets a module and a DAP are
+// reported as resource_exhausted, and nothing more is converted; what came
+// before keeps its report.
+func TestAnalyzeModelsLimit(t *testing.T) {
+	doc, _ := limitDoc{daps: 3, dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..100"/>`, modules: moduleXML("M", 5, `<ParameterRecordDataItem Index="1" Length="10"/>`, `<SubmoduleItemRef SubmoduleItemTarget="C" AllowedInSubslots="2"/>`)}.parse(t)
+	ap := doc.ProfileBody.ApplicationProcess
+	mi := ap.ModuleList.ModuleItems[0]
+	a := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{}}
+	a.held = maxAnalyzedOctets - 10
+	if _, err := a.module(mi); err != nil {
+		t.Fatalf("a module that fits: %v", err)
+	}
+	if _, _, err := a.model("D0"); !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Fatalf("a model beyond the limit: %v", err)
+	}
+	if m, dapErr, err := a.model("D1"); m != nil || dapErr != nil || !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Fatalf("the next model: %v %v", dapErr, err)
+	}
+	b := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{}}
+	b.held = maxAnalyzedOctets - 9
+	m, err := b.module(mi)
+	if !errors.Is(err, profinet.ErrResourceExhausted) || m.octets != 0 || len(m.mod.Submodules) != 0 {
+		t.Fatalf("a module beyond the limit: %v, kept %+v", err, m)
+	}
+	if refs := b.submoduleRefs(&UseableSubmodules{SubmoduleItemRefs: []*SubmoduleItemRef{{SubmoduleItemTarget: "C", UsedInSubslots: "2..9"}, {SubmoduleItemTarget: "D", AllowedInSubslots: "2"}}}, "p"); refs[0].Outcome != OutcomeResourceExhausted || refs[0].ConfiguredSubslots != nil || refs[1].Outcome != OutcomeOmitted {
+		t.Fatalf("submodule references %+v", refs)
+	}
+}
+
+// TestCheckRecordsHeld: Check does not hold the octets of the records it
+// has checked.
+func TestCheckRecordsHeld(t *testing.T) {
+	var recs strings.Builder
+	const n = 300
+	for i := range n {
+		fmt.Fprintf(&recs, `<ParameterRecordDataItem Index="%d" Length="65535"/>`, i)
+	}
+	doc, _ := limitDoc{modules: moduleXML("M", 5, recs.String(), "")}.parse(t)
+	v := &validator{version: "2.4", conv: newConv(doc), sets: newValueSets()}
+	items := doc.ProfileBody.ApplicationProcess.ModuleList.ModuleItems[0].VirtualSubmoduleList.VirtualSubmoduleItems[0].RecordDataList.ParameterRecordDataItems
+	peak := uint64(0)
+	afterRecord = func(kept []ParameterRecord) {
+		if len(kept) == n {
+			for _, r := range kept {
+				peak += uint64(len(r.Default) + len(r.Fields) + len(r.Consts))
+			}
+		}
+	}
+	defer func() { afterRecord = nil }()
+	v.checkRecords(func() string { return "p" }, items)
+	if peak != 0 {
+		t.Errorf("%d octets, fields and constants of checked records are kept", peak)
+	}
+}
+
+// valueDoc has a record of refs fields that name one ValueItem of assigns
+// values.
+func valueDoc(t *testing.T, refs, assigns int, allowed string) (*Document, int) {
+	var r, a strings.Builder
+	for i := range refs {
+		fmt.Fprintf(&r, `<Ref DataType="Unsigned32" ByteOffset="%d" DefaultValue="0" ValueItemTarget="VI" AllowedValues="%s"/>`, 4*i, allowed)
+	}
+	for i := range assigns {
+		fmt.Fprintf(&a, `<Assign Content="%d" TextId="T"/>`, i)
+	}
+	return limitDoc{modules: moduleXML("M", 5, fmt.Sprintf(`<ParameterRecordDataItem Index="1" Length="%d">%s</ParameterRecordDataItem>`, 4*refs, r.String()), ""),
+		dapRefs:    `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1"/>`,
+		valueLists: `<ValueItem ID="VI"><Assignments>` + a.String() + `</Assignments></ValueItem>`}.parse(t)
+}
+
+// TestValueItemShared: the fields that name one ValueItem share its values,
+// and Check works through them once.
+func TestValueItemShared(t *testing.T) {
+	doc, size := valueDoc(t, 1000, 2000, strings.TrimSpace(strings.Repeat("0..1999 ", 50)))
+	recs := must[[]ParameterRecord](t)(SubmoduleParameters(doc, "", 5, 2))
+	f := recs[0].Fields
+	if len(f) != 1000 || len(f[0].Values) != 2000 || &f[0].Values[0] != &f[999].Values[0] {
+		t.Fatal("the fields do not share the values")
+	}
+	sets := newValueSets()
+	if is := recs[0].check(sets); len(is) != 0 {
+		t.Fatalf("issues %+v", is[0])
+	}
+	if used := maxValueChecks - sets.left; used != 2000 {
+		t.Errorf("%d values worked through for 2000", used)
+	}
+	if n := allocated(func() { Check(doc) }); n > uint64(60*size) {
+		t.Errorf("Check allocated %d octets for a document of %d", n, size)
+	}
+}
+
+// TestValueChecksLimit: values beyond maxValueChecks are reported as not
+// compared, and the sets kept are bounded.
+func TestValueChecksLimit(t *testing.T) {
+	values := func(n int) []ParameterValue {
+		out := make([]ParameterValue, n)
+		for i := range out {
+			out[i].Content = "1"
+		}
+		return out
+	}
+	rec := func(v []ParameterValue) *ParameterRecord {
+		return &ParameterRecord{Index: 1, Length: 1, Fields: []ParameterField{{Name: "F", DataType: DataTypeUnsigned8, Length: 1, Default: "2", Values: v}}}
+	}
+	s := newValueSets()
+	s.left = 10
+	if is := rec(values(10)).check(s); len(is) != 1 || is[0].Rule != RuleParameterDefault {
+		t.Fatalf("at the limit: %+v", is)
+	}
+	if is := rec(values(1)).check(s); len(is) != 1 || is[0].Rule != RuleParameterAllowedValues || is[0].Severity != SeverityUnvalidated {
+		t.Fatalf("beyond the limit: %+v", is)
+	}
+	s = newValueSets()
+	for range 5 {
+		rec(values(maxHeldValues/2 - 1)).check(s)
+		if s.held > maxHeldValues || len(s.sets) > 2 {
+			t.Fatalf("%d values in %d sets are kept", s.held, len(s.sets))
+		}
+	}
+	// More values than a record lists issues for.
+	bad := values(maxRecordIssues + 7)
+	for i := range bad {
+		bad[i].Content = "x"
+	}
+	r := rec(bad)
+	r.Fields[0].Default = "1"
+	is := r.Check()
+	if last := is[len(is)-1]; len(is) != maxRecordIssues+1 || last.Rule != ruleLimit || !strings.Contains(last.Message, "8 more") {
+		t.Fatalf("%d issues, last %+v", len(is), last)
+	}
+}
+
+// TestSubslotExpansionBounded: the default subslots of all configurable
+// submodules are bounded together, and a list costs what it holds.
+func TestSubslotExpansionBounded(t *testing.T) {
+	refs := func(n int) string {
+		return strings.Repeat(`<SubmoduleItemRef SubmoduleItemTarget="C" UsedInSubslots="1000..5095"/>`, n)
+	}
+	doc := func(modules int) *Document {
+		var m, r strings.Builder
+		for i := range modules {
+			m.WriteString(moduleXML(fmt.Sprintf("M%d", i), 10+i, "", refs(8)))
+			fmt.Fprintf(&r, `<ModuleItemRef ModuleItemTarget="M%d" AllowedInSlots="1..9"/>`, i)
+		}
+		d, _ := limitDoc{dapRefs: r.String(), modules: m.String(), submodules: `<SubmoduleItem ID="C" SubmoduleIdentNumber="0x3"/>`}.parse(t)
+		return d
+	}
+	const each = 8 * 4096
+	if _, err := NewConfiguration(doc(maxPlacements/each), ""); err != nil {
+		t.Fatalf("at the limit: %v", err)
+	}
+	if _, err := NewConfiguration(doc(maxPlacements/each+1), ""); !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Fatalf("beyond the limit: %v", err)
+	}
+	o := &SubmoduleItemRef{SubmoduleItemTarget: "C", FixedInSubslots: "5 7..9 8", UsedInSubslots: "20"}
+	c := newConv(doc(1))
+	ow, err := c.newOwner("o", false, &UseableSubmodules{SubmoduleItemRefs: []*SubmoduleItemRef{o}}, "", false, nil, nil, map[string]*SubmoduleOption{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := ow.opts[0]
+	if fmt.Sprint(opt.Defaults) != "[5 7 8 9]" {
+		t.Errorf("defaults %v", opt.Defaults)
+	}
+	for s := range uint16(30) {
+		if got, want := opt.Allows(s), s == 5 || s >= 7 && s <= 9 || s == 20; got != want {
+			t.Errorf("subslot %d allowed: %v", s, got)
+		}
+	}
+}
+
+// TestPlanTypesOnce: a plan works a submodule type out once, whatever
+// number of slots holds it, and its issues are bounded.
+func TestPlanTypesOnce(t *testing.T) {
+	var refs strings.Builder
+	for range 60 {
+		refs.WriteString(`<Ref DataType="Bit" ByteOffset="0" BitOffset="0" DefaultValue="0"/>`)
+	}
+	mod := moduleXML("M", 5, `<ParameterRecordDataItem Index="1" Length="1">`+refs.String()+`</ParameterRecordDataItem>`, "")
+	doc, _ := limitDoc{dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..1439"/>`, modules: mod}.parse(t)
+	m := must[*model.Device](t)(ToModel(doc, ""))
+	made := 0
+	afterType = func() { made++ }
+	defer func() { afterType = nil }()
+	p := must[*ParameterPlan](t)(PlanParameters(doc, m, PlanOptions{Defaults: true}))
+	if len(p.Writes) != 1439 || made != 2 {
+		t.Errorf("%d writes, %d submodule types worked out", len(p.Writes), made)
+	}
+	if n := len(p.Issues); n != maxPlanIssues+1 || p.Issues[n-1].Rule != ruleLimit {
+		t.Errorf("%d issues, last %+v", n, p.Issues[n-1])
+	}
+	doc, _ = limitDoc{dapRefs: `<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..1440"/>`, modules: mod}.parse(t)
+	m = must[*model.Device](t)(ToModel(doc, ""))
+	if _, err := PlanParameters(doc, m, PlanOptions{}); !errors.Is(err, profinet.ErrInvalidConfig) {
+		t.Errorf("a model of 1441 submodules: %v", err)
+	}
+}
+
+// TestParseBytesSize: ParseBytes refuses what Parse refuses.
+func TestParseBytesSize(t *testing.T) {
+	big := make([]byte, MaxDocumentSize+1)
+	if _, err := ParseBytes(big); !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Errorf("one octet more: %v", err)
+	}
+	if _, err := ParseBytes(big[:MaxDocumentSize]); !errors.Is(err, profinet.ErrMalformed) {
+		t.Errorf("MaxDocumentSize: %v", err)
+	}
+}
+
+// TestResolvePluggedRecords: a configuration with more plugged records
+// than a model may have is refused.
+func TestResolvePluggedRecords(t *testing.T) {
+	var recs strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&recs, `<ParameterRecordDataItem Index="%d" Length="0"/>`, i)
+	}
+	for _, slots := range []int{65, 66} {
+		doc, _ := limitDoc{dapRefs: fmt.Sprintf(`<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..%d"/>`, slots), modules: moduleXML("M", 5, recs.String(), "")}.parse(t)
+		_, err := must[*Configuration](t)(NewConfiguration(doc, "")).Resolve()
+		if errors.Is(err, profinet.ErrInvalidConfig) != (slots > 65) || err != nil && slots == 65 {
+			t.Errorf("%d slots of 1000 records: %v", slots, err)
+		}
+	}
+}
+
+// TestResolveStopsEarly: Resolve stops at the record bound and does not
+// first make the records of every slot.
+func TestResolveStopsEarly(t *testing.T) {
+	var recs strings.Builder
+	for i := range 1000 {
+		fmt.Fprintf(&recs, `<ParameterRecordDataItem Index="%d" Length="0"/>`, i)
+	}
+	cfg := func(slots int) *Configuration {
+		doc, _ := limitDoc{dapRefs: fmt.Sprintf(`<ModuleItemRef ModuleItemTarget="M" FixedInSlots="1..%d"/>`, slots), modules: moduleXML("M", 5, recs.String(), "")}.parse(t)
+		return must[*Configuration](t)(NewConfiguration(doc, ""))
+	}
+	few, many := cfg(66), cfg(1300)
+	a := allocated(func() { _, _ = few.Resolve() })
+	b := allocated(func() { _, _ = many.Resolve() })
+	if b > 2*a {
+		t.Errorf("Resolve allocated %d octets for 1300 slots, %d for 66", b, a)
+	}
+}

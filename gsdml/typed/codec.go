@@ -44,7 +44,8 @@ func (d Decimal) Float64() (float64, error) {
 // pos records the document order of an element: the field (its index in
 // the struct's content fields) and the index within it.
 type pos struct {
-	f, i uint16
+	f uint16
+	i uint32
 }
 
 // validOrder reports whether an order record still describes the fields:
