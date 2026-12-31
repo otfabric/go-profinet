@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/binary"
@@ -137,6 +138,28 @@ type DeviceConfig struct {
 	// only when its context ends: that state is notified once OnState
 	// returns.
 	OnState func(from, to State, err error)
+	// OnInput is called when what Input or ConsumerStatus returns may have
+	// changed: when a cyclic frame of the device brought other input data,
+	// another IOPS or another IOCS than before, or another DataStatus than
+	// the AR's frame before it; for the first frame of each AR; and when
+	// the AR ended, which makes the IOPS of the inputs bad. Input and
+	// ConsumerStatus return the new values by then. It tells that something
+	// changed, not what.
+	//
+	// It runs on a goroutine of the device that delivers nothing else (not
+	// that of OnState and OnAlarm, with which it is not ordered), one call
+	// at a time over all reconnects, and no protocol goroutine waits for
+	// it: changes that arrive while a call runs are taken together in one
+	// more call, for the newest values, and the calls merged that way are
+	// counted (Stats().OnInput.Dropped). It has no deadline. While it blocks
+	// no further call is made, however often the device reconnects; cyclic
+	// data, Input and the lifecycle go on. One that panics or ends its
+	// goroutine (runtime.Goexit) is counted (Failed) and logged. It may
+	// call any method of the Device, Close included, which then does not
+	// wait for it; otherwise Close waits for it at most CloseTimeout,
+	// abandons a call still running (Abandoned) and makes none afterwards.
+	// nil: none; the inputs are read with Input.
+	OnInput func()
 }
 
 // State is the state of a device's lifecycle on the controller.
@@ -205,6 +228,9 @@ type DeviceStats struct {
 	// Notifications counts the OnState and OnAlarm calls: delivered,
 	// dropped (a gap), failed and abandoned at Close.
 	Notifications profinet.ObservationStats
+	// OnInput counts the OnInput calls: Dropped are the ones merged into a
+	// call that had not started yet, which saw their values, or not made because of Close.
+	OnInput profinet.ObservationStats
 }
 
 // Device is a device of the controller.
@@ -239,7 +265,10 @@ type Device struct {
 	notifiedSeq uint64
 	setMu       sync.Mutex
 	// notes delivers OnState and OnAlarm; nil when neither is set.
-	notes    *guard.Queue[func()]
+	notes *guard.Queue[func()]
+	// ins delivers OnInput: its one place holds the call that is due,
+	// which sees the newest inputs; nil without OnInput.
+	ins      *guard.Queue[func()]
 	outputs  map[subKey]*ioData
 	inputs   map[subKey]*ioData
 	iocs     map[subKey]uint8
@@ -292,10 +321,16 @@ type arState struct {
 	consumer   *rt.Consumer
 	provTask   *rt.Task
 	wdTask     *rt.Task
-	alarmHigh  *alarm.Endpoint
-	alarmLow   *alarm.Endpoint
-	appReady   chan struct{}
-	appOnce    sync.Once
+	// inSeen is set by the first input frame, inStatus the DataStatus of
+	// the newest (OnInput); ended is set by teardown: a frame that was
+	// being handled then changes nothing any more. Guarded by Device.mu.
+	inSeen    bool
+	ended     bool
+	inStatus  rt.DataStatus
+	alarmHigh *alarm.Endpoint
+	alarmLow  *alarm.Endpoint
+	appReady  chan struct{}
+	appOnce   sync.Once
 	// reAppReady is the ApplicationReady a re-parameterization awaits
 	// (guarded by Device.mu); nil when none runs.
 	reAppReady chan struct{}
@@ -423,10 +458,6 @@ func (c *Controller) AddDevice(cfg DeviceConfig) (*Device, error) {
 		helloWake: make(chan struct{}, 1),
 		met:       c.met,
 	}
-	if cfg.OnState != nil || cfg.OnAlarm != nil {
-		name := cfg.StationName
-		d.notes = guard.NewFuncQueue(0, func(err error) { c.log.Warnf("controller: %s: notification: %v", name, err) })
-	}
 	cfg.Model.Each(func(p model.PluggedSubmodule) {
 		k := subKey{p.Slot, p.Submodule.Subslot}
 		t := p.Submodule.Type()
@@ -445,6 +476,15 @@ func (c *Controller) AddDevice(cfg DeviceConfig) (*Device, error) {
 	if c.devices[cfg.StationName] != nil {
 		c.mu.Unlock()
 		return nil, fmt.Errorf("controller: %w: device %q added twice", profinet.ErrInvalidConfig, cfg.StationName)
+	}
+	// From here AddDevice does not fail: the queues' goroutines end with
+	// Close.
+	name := cfg.StationName
+	if cfg.OnState != nil || cfg.OnAlarm != nil {
+		d.notes = guard.NewFuncQueue(0, func(err error) { c.log.Warnf("controller: %s: notification: %v", name, err) })
+	}
+	if cfg.OnInput != nil {
+		d.ins = guard.NewFuncQueue(1, func(err error) { c.log.Warnf("controller: %s: OnInput: %v", name, err) })
 	}
 	c.devices[cfg.StationName] = d
 	c.mu.Unlock()
@@ -658,6 +698,7 @@ func (d *Device) Stats() DeviceStats {
 	s.Hellos = d.hellos.Load()
 	s.Alarms = d.alarmsRx.Load()
 	s.Notifications = d.notes.Stats()
+	s.OnInput = d.ins.Stats()
 	if a != nil {
 		s.Provider = a.provider.Stats()
 		s.Consumer = a.consumer.Stats()
@@ -785,9 +826,10 @@ func (d *Device) lost(a *arState, err error) error {
 // then the device stops waiting for them: the call in progress is
 // abandoned and the rest dropped (Stats().Notifications counts them),
 // and the device makes no further call to them. So Close may be called
-// from OnState or OnAlarm, or from a goroutine they started; called from
-// OnState or OnAlarm it does not wait for that call, and the
-// notifications queued behind it are dropped and counted.
+// from OnState, OnAlarm or OnInput, or from a goroutine they started;
+// called from one of them it does not wait for that call, and the
+// notifications queued behind it are dropped and counted. The OnInput
+// call due or running has the same bound (Stats().OnInput).
 func (d *Device) Close() error {
 	start := time.Now()
 	d.closeBy(start.Add(d.c.cfg.CloseTimeout), start.Add(d.c.cfg.CloseTimeout+closeLibraryTimeout))
@@ -803,7 +845,8 @@ func (d *Device) closeBy(appEnd, end time.Time) {
 		close(d.stop)
 	})
 	guard.Until(d.stopped, end)
-	d.notes.Close(time.Until(appEnd))
+	// Together: a blocked OnInput does not take the time of OnState.
+	guard.CloseAll(time.Until(appEnd), d.notes, d.ins)
 	d.c.mu.Lock()
 	if d.c.devices[d.cfg.StationName] == d {
 		delete(d.c.devices, d.cfg.StationName)
@@ -1367,7 +1410,11 @@ func (d *Device) startCyclic(a *arState, mac ethernet.MAC) {
 		Watchdog:     time.Duration(cfg.DataHoldFactor) * cycle,
 		StartupGrace: cfg.ActivityTimeout,
 	})
-	hook.RTInline(a.consumer, func(c []byte, s rt.DataStatus) { d.storeInputs(a, c, s) })
+	hook.RTInline(a.consumer, func(c []byte, s rt.DataStatus) {
+		if d.storeInputs(a, c, s) {
+			d.ins.Post(d.cfg.OnInput)
+		}
+	})
 	d.c.disp.Add(a.consumer)
 	ctx := d.c.ctx
 	a.holdOutputs = d.c.firstOutputDelay.Load() > 0
@@ -1419,32 +1466,48 @@ func (d *Device) fillOutputs(a *arState, c []byte) {
 	}
 }
 
-func (d *Device) storeInputs(a *arState, c []byte, s rt.DataStatus) {
-	if d.cfg.SystemRedundancy != nil {
-		d.mu.Lock()
-		d.srAck, d.srAckSeen = s&(rt.RedundancyMask|rt.Redundancy), true
-		d.mu.Unlock()
-	}
-	if !s.Valid() {
-		return
-	}
+// storeInputs copies the input C_SDU into the input image, on the
+// dispatcher goroutine. It reports whether OnInput is due: the frame is
+// the AR's first, its DataStatus is another than the last frame's, or it
+// changed the data, the IOPS or the IOCS of a submodule. A frame still
+// being handled when the AR ended (teardown) is dropped: it would make the
+// inputs' IOPS good again.
+func (d *Device) storeInputs(a *arState, c []byte, s rt.DataStatus) (changed bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if a.ended {
+		return false
+	}
+	changed = !a.inSeen || s != a.inStatus
+	a.inSeen, a.inStatus = true, s
+	if d.cfg.SystemRedundancy != nil {
+		d.srAck, d.srAckSeen = s&(rt.RedundancyMask|rt.Redundancy), true
+	}
+	if !s.Valid() {
+		return changed
+	}
 	for _, o := range a.inLayout.Objects {
 		k := subKey{o.Slot, o.Subslot}
 		in := d.inputs[k]
 		if in == nil || !a.proper[k] {
 			continue
 		}
-		copy(in.data, c[o.Offset:o.Offset+o.Length])
-		in.iops = c[o.IOPSOffset()]
+		data, iops := c[o.Offset:o.Offset+o.Length], c[o.IOPSOffset()]
 		if !s.Running() {
-			in.iops = pnio.IOxSBad
+			iops = pnio.IOxSBad
 		}
+		changed = changed || iops != in.iops || !bytes.Equal(data, in.data)
+		copy(in.data, data)
+		in.iops = iops
 	}
 	for _, st := range a.inLayout.IOCS {
-		d.iocs[subKey{st.Slot, st.Subslot}] = c[st.Offset]
+		k := subKey{st.Slot, st.Subslot}
+		if v, ok := d.iocs[k]; !ok || v != c[st.Offset] {
+			changed = true
+		}
+		d.iocs[k] = c[st.Offset]
 	}
+	return changed
 }
 
 // parameterize writes the parameters and ends the parameterization.
@@ -1742,8 +1805,8 @@ func (d *Device) teardown(a *arState) {
 	// No alarm arrives any more; the handovers end with the AR (a.dead).
 	a.handover.Wait()
 	d.c.unregisterAR(a.uuid)
-	// The statistics before d.mu: a frame still being handled holds the
-	// consumer's lock and waits for d.mu (storeInputs).
+	// The statistics before d.mu, under their own locks. A frame may still
+	// be handled: Remove does not wait for it (a.ended).
 	var last DeviceStats
 	if a.provider != nil {
 		last.Provider, last.Consumer, last.Cycle = a.provider.Stats(), a.consumer.Stats(), a.provTask.Stats()
@@ -1755,8 +1818,12 @@ func (d *Device) teardown(a *arState) {
 	if d.ar == a {
 		d.ar = nil
 	}
+	a.ended = true
 	for _, in := range d.inputs {
 		in.iops = pnio.IOxSBad
 	}
 	d.mu.Unlock()
+	if a.consumer != nil {
+		d.ins.Post(d.cfg.OnInput)
+	}
 }

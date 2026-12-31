@@ -32,7 +32,10 @@ section ending with a `---` line and no `---` line inside a section.
 
 ## Summary
 
-The controller's application RUN or STOP: `controller.Device.SetRun`. The controller's RUN or STOP at the device: `ARInfo.OutputStatus`.
+For applications such as PLC runtimes: `SetRun` tells a device that the
+controller's application stopped, `ARInfo.OutputStatus` tells a device's
+application so, and `OnInput` and `OnOutput` report cyclic data as it
+arrives. New API only; a goroutine leak in `AddDevice` is fixed.
 
 ## Changes
 
@@ -52,6 +55,24 @@ The controller's application RUN or STOP: `controller.Device.SetRun`. The contro
   STOP, its StationProblemIndicator (`StationProblem`) a problem the
   controller reports: an application learns of a controller in STOP even
   without output submodules. Contributed by @MatthewReed303 (#166).
+- **`controller.DeviceConfig.OnInput` and `device.Config.OnOutput`**: called
+  when a cyclic frame brought other data, another IOPS, another IOCS
+  (`OnInput` only) or another DataStatus, for the first frame of each AR, and when an AR ended (its IOPS
+  are then bad), with `Input`, `ConsumerStatus` or `Output` returning the new
+  values. They run on a goroutine of their own, one call at a time over all
+  ARs and reconnects, which no protocol goroutine waits for; changes during
+  a call are merged into one more call. `controller.DeviceStats.OnInput` and
+  `device.Stats.OnOutput` count them. An application takes cyclic data as it
+  arrives instead of polling. Contributed by @MatthewReed303 (#165).
+
+### Fixed
+
+- `controller.Controller.AddDevice` left a delivery goroutine behind when it
+  refused a device with `OnState` or `OnAlarm` (a station name added twice, a
+  closed controller).
+- An input frame that was being handled while the controller's AR ended could
+  make the inputs' IOPS good again after it: `Device.Input` then reported old
+  data as good until the next AR.
 
 ---
 

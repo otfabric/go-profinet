@@ -22,6 +22,17 @@ the output CR), each followed by its IOPS, then the IOCS of the other
 direction; the device checks the offsets it receives (`rt.LayoutFromIOCR`).
 `controller.Device.AR()` and profinetctl's `iocr` show the layout.
 
+An application reads the newest data with `Input` and `Output`, or is told
+when it changed: `controller.DeviceConfig.OnInput` and
+`device.Config.OnOutput` are called when a frame brought other data, another
+IOPS, another IOCS (`OnInput` only) or another DataStatus, for an AR's first frame, and when the AR
+ended, which makes its IOPS bad. They run on a goroutine of their own, one
+call at a time; changes that arrive during a call are merged into one more
+call, for the newest values, and counted (`Stats().OnInput`,
+`Stats().OnOutput`). They tell that something changed, not every value a
+frame carried: a value that lasted shorter than the call before it is not
+seen.
+
 ## Timing parameters
 
 | Parameter | `controller.DeviceConfig` | Default | Meaning |

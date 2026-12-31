@@ -264,6 +264,26 @@ type Config struct {
 	// abandoned and the events still queued are dropped, both counted in
 	// SecurityEvents. nil reports none.
 	Events func(Event)
+	// OnOutput is called when what Output returns may have changed: when a
+	// cyclic frame of a controller brought other output data or another
+	// IOPS than the submodule had, or another DataStatus than the AR's
+	// frame before it; for the first frame of each AR; and when an AR
+	// ended, which makes the IOPS of its outputs bad. Output returns the
+	// new values by then. It tells that something changed, not what.
+	//
+	// It runs on a goroutine of the device that delivers nothing else, one
+	// call at a time over all ARs, and no protocol goroutine waits for it:
+	// changes that arrive while a call runs are taken together in one more
+	// call, for the newest values, and the calls merged that way are
+	// counted (Stats().OnOutput.Dropped). It has no deadline. While it
+	// blocks no further call is made, however many ARs come and go; cyclic
+	// data, Output and the ARs go on. One that panics or ends its goroutine
+	// (runtime.Goexit) is counted (Failed) and logged. It may call any
+	// method of the Device, Close included, which then does not wait for
+	// it; otherwise Close waits for it at most CloseTimeout and a second,
+	// abandons a call still running (Abandoned) and makes none afterwards.
+	// nil: none; the outputs are read with Output.
+	OnOutput func()
 	// IM holds the initial I&M1 to I&M4 records.
 	IM IMData
 	// RejectSupervisorAR refuses IOSAR (device access) connections.
@@ -375,6 +395,9 @@ type Device struct {
 
 	// obs delivers the ordinary observations (Metrics, StateChanged) on
 	// a goroutine of its own; nil when the application configured none.
+
+	// outs delivers Config.OnOutput: its one place holds the call that is
+	// due, which sees the newest outputs; nil without OnOutput.
 
 	// sec delivers Config.Events on another goroutine, so that the
 	// ordinary observations neither fill nor hold it up; nil without
@@ -558,7 +581,7 @@ Close returns within Config.CloseTimeout plus one second, every wait derived fro
 
 A callback it abandoned, and an observation or Logger call still in progress (counted as abandoned), are the only code of the device that may still run when it returns, and what a callback returns changes nothing. Should library work overrun the end time, Close returns nonetheless and that work ends on its own goroutine.
 
-Close may be called from a Handler method or another callback, and from a goroutine one started. It does not wait for the callback it is called from: called from a Handler method, a decision or a Store call it does not wait for that call to return, and called from an observation (StateChanged, Events, Metrics) it does not wait for the observations queued behind it on that callback's queue, which are dropped and counted. A callback that waits for a goroutine of its own that calls Close holds it until the bound.
+Close may be called from a Handler method or another callback, and from a goroutine one started. It does not wait for the callback it is called from: called from a Handler method, a decision or a Store call it does not wait for that call to return, and called from an observation (StateChanged, Events, Metrics, OnOutput) it does not wait for the observations queued behind it on that callback's queue, which are dropped and counted. A callback that waits for a goroutine of its own that calls Close holds it until the bound.
 
 #### func (Device) DHCP
 
@@ -1097,6 +1120,9 @@ type Stats struct {
 	// those it stopped waiting for (abandoned): when the AR they ran for
 	// was aborted or when the device closed.
 	Callbacks profinet.CallbackStats
+	// OnOutput counts the calls of Config.OnOutput: Dropped are the ones
+	// merged into a call that had not started yet, which saw their values, or not made because of Close.
+	OnOutput profinet.ObservationStats
 	// Busy counts the RPC requests refused at once because every
 	// reservation for application code was taken. When the application
 	// configured a Handler, Authorize or Store, at most 6
