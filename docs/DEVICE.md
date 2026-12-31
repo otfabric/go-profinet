@@ -119,7 +119,8 @@ ERR-RTA "AR alarm.ind(err)" (`CF 81 FD 0B`), as the CPU answers a device's.
 
 The device accepts IOCARs, from one or several IO controllers (shared
 device), and IOSARs (device access, unless `RejectSupervisorAR`), up to
-`MaxARs`. It
+`MaxARs`. A Release is answered before its AR has gone; a Connect that
+follows waits for ARs that are ending, at most 1 s. The device
 validates a Connect block by block and answers faults with the PNIO status of
 the faulty field; it reports differences from its model in the
 ModuleDiffBlock and sends their IO data with IOPS bad. A matching submodule

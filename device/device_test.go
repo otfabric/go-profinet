@@ -196,7 +196,7 @@ func TestCyclicWithController(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ctrl.Close() }()
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReductionRatio: 2})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReductionRatio: 2, DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,7 @@ func TestRecordOutputData(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = ctrl.Close() }()
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReductionRatio: 2})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReductionRatio: 2, DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	if err != nil {
 		t.Fatal(err)
 	}

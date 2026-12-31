@@ -56,7 +56,8 @@ identity, `SetName`, `SetIP`, `Signal`, `ResetToFactory`). The IO-Device uses
 it; an application rarely needs it directly. It spreads its Identify
 answers over the requested delay, answers Get with the requested blocks,
 applies Set blocks in order (with Control/Start and Control/Stop around
-them), and refuses other requesters for 3 s after a Get or Set.
+them), and while a requester has such a transaction open refuses the Sets of
+others, until 3 s after its last Set.
 
 It answers Identify, Get and Hello from a snapshot of the station's
 identity and never calls application code on its receive goroutine: the
@@ -76,7 +77,9 @@ address was set by DHCP (0x0002) or is in conflict (bit 7);
 `Identity.IPSetByDHCP` and `IPConflict` read it. The device reports the
 options of `device.Config.DHCP` in Identify and Get, `Config.IPFromDHCP`
 marks its initial address as set by DHCP until a DCP Set of the IP, and a
-DCP Set of a DHCP option reaches `Config.SetDHCP`; without it the Set is
+DCP Set of a DHCP option reaches `Config.SetDHCP`, unless the options would
+no longer fit an Identify response beside the longest name ("resource
+error"); without it the Set is
 refused with "option not supported", as p-net refuses a Set of a block it
 only reports. go-profinet has no DHCP client: obtaining an address stays
 with the operating system.
@@ -94,15 +97,17 @@ completely, otherwise it shares one overflow bucket with the other
 untracked sources. Memory is fixed, and all sources together get at most
 (Sources+1) × Burst at once and (Sources+1) × Rate per second; requests over
 the limit are dropped unanswered. `Audit` receives an `AuditEvent` (time,
-source, service, block, qualifier, outcome, BlockError) for every Set block,
+source, service, block, qualifier, outcome, BlockError) for every Set block but the transaction brackets,
 ResetToFactory included, every unsupported service and the start of each
-rate-limited episode; the responder logs the same events at Info level,
+rate-limited episode (a Set of more than 186 blocks, which cannot be
+answered, is only counted); the responder logs the same events at Info level,
 with fields when the logger is a `profinet.FieldLogger`. None of this
 authenticates a requester: a source address can be forged.
 
 A station that implements `SetGuard` refuses Sets while `RejectSets`
 reports true: every Set block but Control/Signal (Start and Stop
-included) is answered with BlockError 5 and audited as `AuditRejectedByAR`
+included) is answered with BlockError 5 and, Start and Stop apart, audited
+as `AuditRejectedByAR`
 before `Authorize` and the station see it; `ReadOnly` is checked first.
 `device.Device` reports true while an AR whose controller set
 RejectDCPsetRequests (ARProperties bit 27, one capability of PROFINET
@@ -155,7 +160,7 @@ promise for a real network. Evidence and sources:
 | Constant | Resets |
 |----------|--------|
 | `ResetApplicationData` | the application's parameters |
-| `ResetCommunication` | the communication parameters: name and IP address |
+| `ResetCommunication` | the communication parameters: name and IP address; the IO-Device also takes back what controllers wrote to its ports, interface and MRP, as p-net does (`pf_pdport_reset_all`), for this mode and those below |
 | `ResetEngineering` | the engineering data |
 | `ResetAllData` | all stored data |
 | `ResetDevice` | the device, keeping its firmware |

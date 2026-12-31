@@ -239,8 +239,8 @@ type Device struct {
 	cfg DeviceConfig
 
 	mu sync.Mutex
-	// reparam serializes Reparameterize.
-	reparam sync.Mutex
+	// reparam serializes Reparameterize: its holder sent to it.
+	reparam chan struct{}
 	state   State
 	lastErr error
 	mac     ethernet.MAC
@@ -341,9 +341,10 @@ type arState struct {
 	// (guarded by Device.mu).
 	plugPending map[uint16]subKey
 	// releasing are the submodules whose handover after a Released alarm
-	// runs (guarded by Device.mu): one at a time per submodule. handover
-	// tracks those goroutines; teardown waits for them.
-	releasing map[subKey]bool
+	// runs (guarded by Device.mu): one at a time per submodule, with the
+	// newest alarm that came meanwhile, or nil. handover tracks those
+	// goroutines; teardown waits for them.
+	releasing map[subKey]*pnio.AlarmNotification
 	handover  sync.WaitGroup
 	failed    chan error
 	failOnce  sync.Once
@@ -448,6 +449,7 @@ func (c *Controller) AddDevice(cfg DeviceConfig) (*Device, error) {
 	}
 	d := &Device{
 		c:         c,
+		reparam:   make(chan struct{}, 1),
 		cfg:       cfg,
 		srPrimary: cfg.SystemRedundancy != nil && cfg.SystemRedundancy.Primary,
 		outputs:   map[subKey]*ioData{},
@@ -1196,7 +1198,9 @@ func (d *Device) connect(ctx context.Context, id dcp.Identity) (*arState, error)
 		default:
 		}
 	}
-	if a.outFrameID == 0 || a.outFrameID == pnio.FrameIDAssign {
+	// An output FrameID outside the ranges of cyclic data would send the
+	// outputs as another protocol's frames (alarms, DCP).
+	if a.outFrameID < minCyclicFrameID || a.outFrameID > pnio.FrameIDRTC1MCMax {
 		d.c.unregisterAR(a.uuid)
 		return nil, fmt.Errorf("controller: connect %s: %w: no output FrameID", cfg.StationName, profinet.ErrMalformed)
 	}
@@ -1230,8 +1234,18 @@ func (d *Device) connect(ctx context.Context, id dcp.Identity) (*arState, error)
 // a supervisor's AR on a shared device).
 func (d *Device) properSubmodules(diff *pnio.ModuleDiffBlock) map[subKey]bool {
 	proper := map[subKey]bool{}
+	// The submodules by API and slot: the response names as many modules as
+	// it likes, and each is looked up once.
+	type modKey struct {
+		api  uint32
+		slot uint16
+	}
+	inModule := map[modKey][]subKey{}
 	d.cfg.Model.Each(func(p model.PluggedSubmodule) {
-		proper[subKey{p.Slot, p.Submodule.Subslot}] = true
+		k := subKey{p.Slot, p.Submodule.Subslot}
+		proper[k] = true
+		m := modKey{p.Submodule.API, p.Slot}
+		inModule[m] = append(inModule[m], k)
 	})
 	if diff == nil {
 		return proper
@@ -1241,11 +1255,11 @@ func (d *Device) properSubmodules(diff *pnio.ModuleDiffBlock) map[subKey]bool {
 			if m.State != pnio.ModuleStateProper {
 				// The module is wrong or missing in this API: its
 				// submodules of the API are not proper.
-				for k := range proper {
-					if sm, ok := d.cfg.Model.Submodule(k.slot, k.subslot); ok && k.slot == m.Slot && sm.API == api.API {
-						delete(proper, k)
-					}
+				mk := modKey{api.API, m.Slot}
+				for _, k := range inModule[mk] {
+					delete(proper, k)
 				}
+				delete(inModule, mk)
 				continue
 			}
 			for _, s := range m.Submodules {
@@ -1265,6 +1279,10 @@ func (d *Device) properSubmodules(diff *pnio.ModuleDiffBlock) map[subKey]bool {
 	return proper
 }
 
+// minCyclicFrameID is the first FrameID of cyclic data (RT class 3; see
+// pnio.FrameIDRange).
+const minCyclicFrameID uint16 = 0x0100
+
 func (d *Device) startAlarms(a *arState, localRef, remoteRef uint16, mac ethernet.MAC) error {
 	base := alarm.EndpointConfig{
 		LocalRef: localRef, RemoteRef: remoteRef, RemoteMAC: mac,
@@ -1273,14 +1291,18 @@ func (d *Device) startAlarms(a *arState, localRef, remoteRef uint16, mac etherne
 			a.fail(fmt.Errorf("controller: %s: %w by the device: %w", d.cfg.StationName, profinet.ErrAborted, &rtaError{st}))
 		},
 	}
+	// An alarm may arrive as soon as its endpoint is open: it waits until
+	// the AR knows its endpoints.
+	opened := make(chan struct{})
+	defer close(opened)
 	var err error
 	hi := base
 	hi.High = true
-	hi.OnData = func(b []byte) { d.alarmData(a, true, b) }
+	hi.OnData = func(b []byte) { <-opened; d.alarmData(a, true, b) }
 	if a.alarmHigh, err = d.c.alarms.Open(hi); err != nil {
 		return err
 	}
-	base.OnData = func(b []byte) { d.alarmData(a, false, b) }
+	base.OnData = func(b []byte) { <-opened; d.alarmData(a, false, b) }
 	if a.alarmLow, err = d.c.alarms.Open(base); err != nil {
 		return err
 	}
@@ -1313,8 +1335,23 @@ func (d *Device) alarmData(a *arState, high bool, b []byte) {
 	if high {
 		ep = a.alarmHigh
 	}
-	if err := ep.Send(d.c.ctx, ack.Append(nil)); err != nil {
-		if errors.Is(err, profinet.ErrTimeout) {
+	// An acknowledgement that found no room at the port goes again, as often
+	// and as far apart as a retransmission.
+	err = ep.Send(d.c.ctx, ack.Append(nil))
+	for try := 0; try < int(d.cfg.RTARetries) && errors.Is(err, profinet.ErrResourceExhausted); try++ {
+		select {
+		case <-a.dead:
+			return
+		case <-d.c.ctx.Done():
+			return
+		case <-time.After(time.Duration(d.cfg.RTATimeoutFactor) * 100 * time.Millisecond):
+		}
+		err = ep.Send(d.c.ctx, ack.Append(nil))
+	}
+	if err != nil {
+		d.c.log.Debugf("controller: %s: alarm ack: %v", d.cfg.StationName, err)
+		if errors.Is(err, profinet.ErrTimeout) || errors.Is(err, profinet.ErrResourceExhausted) {
+			// The device waits for the acknowledgement without a timer.
 			a.fail(fmt.Errorf("controller: %s: alarm ack: %w", d.cfg.StationName, err))
 		}
 		return
@@ -1322,26 +1359,41 @@ func (d *Device) alarmData(a *arState, high bool, b []byte) {
 	if n.Type == pnio.AlarmReleased {
 		k := subKey{n.Slot, n.Subslot}
 		d.mu.Lock()
-		busy := a.releasing[k]
-		if !busy {
-			if a.releasing == nil {
-				a.releasing = map[subKey]bool{}
-			}
-			a.releasing[k] = true
+		_, busy := a.releasing[k]
+		if a.releasing == nil {
+			a.releasing = map[subKey]*pnio.AlarmNotification{}
+		}
+		if busy {
+			// One handover of a submodule at a time. The device waits for
+			// the PrmEnd (plug) of its newest alarm: that one is next.
+			a.releasing[k] = &n
+		} else {
+			a.releasing[k] = nil
 		}
 		d.mu.Unlock()
 		if busy {
 			d.c.log.Debugf("controller: %s: submodule %d/%d released again while its handover runs", d.cfg.StationName, n.Slot, n.Subslot)
 			return
 		}
-		a.handover.Go(func() {
-			defer func() {
-				d.mu.Lock()
-				delete(a.releasing, k)
-				d.mu.Unlock()
-			}()
-			d.takeReleased(a, n)
-		})
+		a.handover.Go(func() { d.handover(a, k, n) })
+	}
+}
+
+// handover takes over a released submodule, and again when it was released
+// anew meanwhile.
+func (d *Device) handover(a *arState, k subKey, n pnio.AlarmNotification) {
+	for {
+		d.takeReleased(a, n)
+		d.mu.Lock()
+		next := a.releasing[k]
+		if next == nil {
+			delete(a.releasing, k)
+			d.mu.Unlock()
+			return
+		}
+		a.releasing[k] = nil
+		d.mu.Unlock()
+		n = *next
 	}
 }
 
@@ -1510,13 +1562,21 @@ func (d *Device) storeInputs(a *arState, c []byte, s rt.DataStatus) (changed boo
 	return changed
 }
 
+// isProper reports whether a submodule is the AR's own; a submodule
+// handed over during the startup becomes so meanwhile (applicationReady).
+func (d *Device) isProper(a *arState, k subKey) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return a.proper[k]
+}
+
 // parameterize writes the parameters and ends the parameterization.
 func (d *Device) parameterize(ctx context.Context, a *arState) error {
 	for _, p := range d.parameters() {
 		// A submodule another controller owns (shared device) is not
 		// this one's to parameterize; its parameters are written when it
 		// is handed over (takeReleased).
-		if _, own := a.proper[subKey{p.Slot, p.Subslot}]; !own {
+		if !d.isProper(a, subKey{p.Slot, p.Subslot}) {
 			if _, inModel := d.cfg.Model.Submodule(p.Slot, p.Subslot); inModel {
 				continue
 			}
@@ -1616,8 +1676,12 @@ func (d *Device) Reparameterize(ctx context.Context, params []Parameter) error {
 			return fmt.Errorf("controller: %s: re-parameterize: %w", d.cfg.StationName, err)
 		}
 	}
-	d.reparam.Lock()
-	defer d.reparam.Unlock()
+	select {
+	case d.reparam <- struct{}{}:
+		defer func() { <-d.reparam }()
+	case <-ctx.Done():
+		return fmt.Errorf("controller: %s: re-parameterize: another one runs: %w", d.cfg.StationName, ctx.Err())
+	}
 	if a, err = d.reparamAR(); err != nil {
 		return err
 	}

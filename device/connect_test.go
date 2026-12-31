@@ -105,6 +105,11 @@ func TestConnectIOCRValidation(t *testing.T) {
 		{"initiator object", func(r *pnio.ConnectRequest) { r.AR.InitiatorObject = rpc.NewRandomUUID() }, pnio.Code1ARBlock, 8},
 		{"activity timeout zero", func(r *pnio.ConnectRequest) { r.AR.ActivityTimeoutFactor = 0 }, pnio.Code1ARBlock, 10},
 		{"activity timeout too big", func(r *pnio.ConnectRequest) { r.AR.ActivityTimeoutFactor = 1001 }, pnio.Code1ARBlock, 10},
+		{"initiator MAC broadcast", func(r *pnio.ConnectRequest) {
+			r.AR.InitiatorMAC = ethernet.MAC{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+		}, pnio.Code1ARBlock, 7},
+		{"initiator MAC multicast", func(r *pnio.ConnectRequest) { r.AR.InitiatorMAC = ethernet.MAC{1, 0x0E, 0xCF, 0, 0, 1} }, pnio.Code1ARBlock, 7},
+		{"initiator MAC zero", func(r *pnio.ConnectRequest) { r.AR.InitiatorMAC = ethernet.MAC{} }, pnio.Code1ARBlock, 7},
 		{"nil AR UUID", func(r *pnio.ConnectRequest) { r.AR.ARUUID = rpc.NilUUID }, pnio.Code1ARBlock, 5},
 	}
 	for _, c := range cases {
@@ -289,6 +294,7 @@ func TestConnectARLimits(t *testing.T) {
 	p.establish(c1)
 	c2 := p.ioCAR()
 	c2.AR.InitiatorObject[11] ^= 0xFF // another controller: the same one would replace c1
+	c2.IOCRs[0].FrameID = 0xC001
 	resp, err := p.connect(c2)
 	if err != nil {
 		t.Fatal(err)
@@ -612,6 +618,7 @@ func TestConnectResources(t *testing.T) {
 	d.mu.Unlock()
 	req = p.ioCAR()
 	req.AR.InitiatorObject[11] ^= 0xFF // another controller
+	req.IOCRs[0].FrameID = 0xC001
 	_, err = p.connect(req)
 	wantStatus(t, err, pnio.Code1CMRPC, pnio.CMRPCOutOfMemory)
 	d.mu.Lock()
@@ -1020,6 +1027,7 @@ func TestConnectSameControllerReplaces(t *testing.T) {
 	p.establish(c1)
 	other := p.ioCAR()
 	other.AR.InitiatorObject[11] ^= 0xFF
+	other.IOCRs[0].FrameID = 0xC001
 	if _, err := p.connect(other); err != nil {
 		t.Fatal(err)
 	}

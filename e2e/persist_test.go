@@ -114,7 +114,7 @@ func TestPersistRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "plant-b", Model: testModel(), ReconnectMin: time.Hour})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "plant-b", Model: testModel(), ReconnectMin: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestPersistFailure(t *testing.T) {
 		t.Fatalf("changed: %q %s", dev.StationName(), dev.IP())
 	}
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel()})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel()})
 	if err != nil {
 		t.Fatal(err)
 	}

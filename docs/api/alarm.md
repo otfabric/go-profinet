@@ -133,7 +133,7 @@ func (e *Endpoint) Start(ctx context.Context, varPart []byte) (*Transfer, error)
 
 Start transmits a DATA PDU carrying varPart, like Send, but ctx bounds only what happens before the PDU is on the wire: waiting for the DATA PDU before it to end, retransmitting one an earlier Send left pending, and the first transmission. When Start returns an error the PDU never left: its sequence number is given back and nothing of it reaches the peer. Otherwise the returned Transfer owns the PDU: the endpoint retransmits it every Timeout up to Retries times, until the peer acknowledges it, it fails for good or the endpoint closes, and the next Send or Start waits for that. A caller whose context ends after Start returned does not change the outcome: the PDU was transmitted and the peer may have accepted it, so it is never left pending.
 
-The errors before the transmission are those of Send: one matching profinet.ErrInvalidConfig for a varPart longer than 65535 octets, profinet.ErrInvalidState after an earlier PDU timed out, profinet.ErrClosed, the error of ctx, or that of the transmission.
+The errors before the transmission are those of Send: one matching profinet.ErrInvalidConfig for a varPart longer than 65535 octets, profinet.ErrInvalidState after an earlier PDU timed out, profinet.ErrClosed, the error of ctx, or that of the transmission (profinet.ErrResourceExhausted when the port had no room for the frame).
 
 #### func (Endpoint) Stats
 
@@ -251,7 +251,7 @@ Open creates and registers an endpoint.
 func (m *Manager) Unknown() uint64
 ```
 
-Unknown returns the number of PDUs for an unknown reference.
+Unknown returns the number of PDUs for an unknown reference, or from another station or endpoint than the reference's peer.
 
 ### type PDU
 

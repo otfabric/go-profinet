@@ -54,6 +54,10 @@ func (e *env) sharedController(ip string, slots []uint16, alarms chan<- controll
 // under -race).
 const stallHold = 1500
 
+// expiryHold is the one, about 1 s, of a test in which the timer has to
+// expire: a stall seen on a CI runner is mostly shorter.
+const expiryHold = 250
+
 // lockedSlots returns the slots whose submodules a controller's ModuleDiff
 // reports as locked by another IO controller.
 func lockedSlots(cd *controller.Device) map[uint16]bool {
@@ -208,7 +212,7 @@ func TestSharedOwnershipTimeout(t *testing.T) {
 	e := newEnv(t, 82)
 	dev, _ := e.device("shared", "192.168.0.10", sharedModel(), nil)
 	ctrlB, nb := e.controller("192.168.0.2")
-	b, err := ctrlB.AddDevice(controller.DeviceConfig{StationName: "shared", Model: sharedModel().WithSlots(2), ReconnectMin: time.Hour, ReconnectMax: time.Hour})
+	b, err := ctrlB.AddDevice(controller.DeviceConfig{DataHoldFactor: expiryHold, WatchdogFactor: expiryHold, StationName: "shared", Model: sharedModel().WithSlots(2), ReconnectMin: time.Hour, ReconnectMax: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +283,7 @@ func TestSharedChurn(t *testing.T) {
 			defer wg.Done()
 			ctrl, _ := e.controller(fmt.Sprintf("192.168.0.%d", j+1))
 			for round := range 4 {
-				cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "shared", Model: sharedModel().WithSlots(slots...),
+				cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "shared", Model: sharedModel().WithSlots(slots...),
 					ReconnectMin: 50 * time.Millisecond, ReconnectMax: 200 * time.Millisecond})
 				if err != nil {
 					t.Error(err)
@@ -323,7 +327,7 @@ func TestSharedTakeoverParameters(t *testing.T) {
 	b := e.sharedController("192.168.0.2", []uint16{2}, nil)
 	waitState(t, b, controller.StateRunning, 10*time.Second)
 	ctrlC, _ := e.controller("192.168.0.3")
-	c, err := ctrlC.AddDevice(controller.DeviceConfig{StationName: "shared", Model: sharedModel().WithSlots(2),
+	c, err := ctrlC.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "shared", Model: sharedModel().WithSlots(2),
 		Parameters: []controller.Parameter{{Slot: 2, Subslot: 1, Index: 0x10, Data: []byte{0, 0x42}}}})
 	if err != nil {
 		t.Fatal(err)

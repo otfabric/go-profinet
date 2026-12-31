@@ -68,6 +68,8 @@ type tnet struct {
 	t   *testing.T
 	net *vnet.Network
 	n   atomic.Uint32
+	// wrap, when set, replaces the port of the next nodes.
+	wrap func(l2.Port) l2.Port
 }
 
 func newNet(t *testing.T) *tnet {
@@ -84,7 +86,11 @@ func (n *tnet) node(ip string) *node {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	mux := l2.NewMux(ep)
+	port := l2.Port(ep)
+	if n.wrap != nil {
+		port = n.wrap(ep)
+	}
+	mux := l2.NewMux(port)
 	cfg := netstack.Config{}
 	if ip != "" {
 		cfg.Addr, cfg.Mask = netip.MustParseAddr(ip), mask
@@ -377,8 +383,24 @@ func (p *peer) establish(req *pnio.ConnectRequest) *pnio.ConnectResponse {
 	if err := p.prmEnd(req); err != nil {
 		p.t.Fatal(err)
 	}
-	waitAR(p.t, p.d, req.AR.ARUUID, ARStateData)
+	p.waitData(req)
 	return resp
+}
+
+// waitData waits for the AR in Data. Meanwhile the peer sends its outputs
+// again and again, as a controller does each cycle: a single frame may meet
+// a port that does not forward yet (an MRP client's second ring port).
+func (p *peer) waitData(req *pnio.ConnectRequest) {
+	p.t.Helper()
+	eventually(p.t, 5*time.Second, "AR in Data", func() bool {
+		st, ok := arState(p.d, req.AR.ARUUID)
+		if ok && st == ARStateWaitData && !p.noOutputs.Load() {
+			if prov := p.output(req.AR.ARUUID); prov != nil {
+				prov.Tick(context.Background())
+			}
+		}
+		return ok && st == ARStateData
+	})
 }
 
 func arState(d *Device, u rpc.UUID) (ARState, bool) {
@@ -537,3 +559,8 @@ func (h *recHandler) WriteRecord(ctx context.Context, r RecordRequest, data []by
 	}
 	return h.NopHandler.WriteRecord(ctx, r, data)
 }
+
+// stallHold is a data hold and watchdog factor (6 s in cycles of 2 ms) that
+// rides out the scheduling stalls of a CI runner; the default does not (see
+// e2e).
+const stallHold = 3000

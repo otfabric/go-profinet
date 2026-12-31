@@ -20,7 +20,7 @@ func TestCloseBoundedWhenReleaseUnanswered(t *testing.T) {
 			n := newNet(t)
 			c, _ := n.controller(func(cfg *Config) { cfg.CloseTimeout = closeTimeout })
 			_, dn := n.device(devIP)
-			cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), RPCTimeout: 30 * time.Second})
+			cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), RPCTimeout: 30 * time.Second})
 			if err != nil {
 				t.Fatal(err)
 			}

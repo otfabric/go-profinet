@@ -109,3 +109,67 @@ func TestPlugHandover(t *testing.T) {
 		t.Fatal("an unanswered hand-over did not keep the submodule with B")
 	}
 }
+
+// TestPlugRefused: a controller that refuses the ApplicationReady (plug)
+// keeps its AR, and the next submodule follows.
+func TestPlugRefused(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil)
+	pa, pb := n.peer(d, "192.168.0.2", true), n.peer(d, "192.168.0.3", true)
+	reqA, reqB := pa.ioCAR(), pb.ioCAR()
+	pa.establish(reqA)
+	respB, err := pb.connect(reqB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pb.openAlarms(reqB, respB, func(_ bool, nt pnio.AlarmNotification, ep *alarm.Endpoint) {
+		ack := pnio.AckFor(&nt, pnio.Status{})
+		go func() {
+			_ = ep.Send(context.Background(), ack.Append(nil))
+			if nt.Type == pnio.AlarmReleased {
+				_ = pb.rc.Control(context.Background(), pnio.ControlBlock{Type: pnio.BlockPrmEndPlugReq, ARUUID: reqB.AR.ARUUID, SessionKey: reqB.AR.SessionKey, Command: pnio.CmdPrmEnd, AlarmSequence: nt.Sequence()})
+			}
+		}()
+	})
+	refused := make(chan struct{}, 16)
+	pb.setOnReady(func(cb pnio.ControlBlock) []byte {
+		if cb.Type != pnio.BlockAppReadyPlugReq {
+			return nil
+		}
+		refused <- struct{}{}
+		return pnio.AppendNDRResponse(nil, rpcOrder, pnio.ServiceStatus(pnio.CodeControl, pnio.Code1CMRPC, pnio.CMRPCARUUIDUnknown), 0, nil)
+	})
+	if err := pb.prmEnd(reqB); err != nil {
+		t.Fatal(err)
+	}
+	pb.waitData(reqB)
+	d.mu.Lock()
+	b := d.ars[reqB.AR.ARUUID]
+	d.mu.Unlock()
+	if err := pa.release(reqA); err != nil {
+		t.Fatal(err)
+	}
+	within(t, refused, "the first ApplicationReady (plug)")
+	within(t, refused, "the second ApplicationReady (plug)")
+	eventually(t, 10*time.Second, "the end of the handover", func() bool {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		return !b.plugBusy
+	})
+	if b.currentState() != ARStateData {
+		t.Errorf("the AR is %s", b.currentState())
+	}
+}
+
+// TestPlugEndsWhileStartingUp: a handover that waits for its AR to reach
+// Data ends with its context.
+func TestPlugEndsWhileStartingUp(t *testing.T) {
+	n := newNet(t)
+	d, _ := n.device(nil)
+	a := &ar{typ: pnio.ARTypeIOCARSingle, state: ARStateWaitData, cmiTimeout: time.Hour}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan struct{})
+	go func() { defer close(done); d.plug(ctx, a, key{1, 1}) }()
+	within(t, done, "the end of the handover")
+}

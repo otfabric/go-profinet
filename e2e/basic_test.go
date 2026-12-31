@@ -18,7 +18,7 @@ func TestControllerDevice(t *testing.T) {
 	e := newEnv(t, 1)
 	dev, _ := e.device("dut", "192.168.0.10", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(),
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(),
 		Parameters: []controller.Parameter{{Slot: 2, Subslot: 1, Index: 0x0010, Data: []byte{0, 7}}}})
 	if err != nil {
 		t.Fatal(err)

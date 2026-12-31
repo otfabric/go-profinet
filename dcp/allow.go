@@ -4,11 +4,14 @@ package dcp
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/ethernet"
+	"github.com/otfabric/go-profinet/internal/guard"
 	"github.com/otfabric/go-profinet/internal/logx"
 )
 
@@ -78,6 +81,8 @@ func (e *NotAllowedError) Unwrap() error { return profinet.ErrNotAllowed }
 type setAllow struct {
 	blocks  map[BlockID]bool
 	refused func(SetRefusal)
+	// running counts the calls of refused that have not returned.
+	running atomic.Int32
 }
 
 func newSetAllow(a *SetAllowlist) *setAllow {
@@ -124,9 +129,20 @@ func (c *Client) permitted(ctx context.Context, dst ethernet.MAC, blocks []SetBl
 			// context and the Client let the call wait; at most
 			// maxRefusedRunning at once, so that calls abandoned one
 			// after the other do not pile up.
-			if n := c.exec.Stats().Running; n >= maxRefusedRunning {
-				logx.Log(ctx, c.log, logx.Warn, "dcp: SetAllowlist.Refused not called: earlier calls still run", "running", n)
-			} else if gerr := c.exec.Call(ctx.Done(), func() { f(r) }); gerr != nil {
+			if c.allow.running.Add(1) > maxRefusedRunning {
+				c.allow.running.Add(-1)
+				logx.Log(ctx, c.log, logx.Warn, "dcp: SetAllowlist.Refused not called: earlier calls still run", "running", maxRefusedRunning)
+				return err
+			}
+			gerr := c.exec.Call(ctx.Done(), func() {
+				defer c.allow.running.Add(-1)
+				f(r)
+			})
+			if errors.Is(gerr, guard.ErrStopped) {
+				// It did not start.
+				c.allow.running.Add(-1)
+			}
+			if gerr != nil {
 				logx.Log(ctx, c.log, logx.Warn, "dcp: SetAllowlist.Refused failed", "error", gerr)
 			}
 		}

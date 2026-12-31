@@ -54,13 +54,6 @@ type pcapIf struct {
 	Flags       uint32
 }
 
-// Device is an Npcap capture device.
-type Device struct {
-	// Name is the device name, \Device\NPF_{GUID}.
-	Name        string
-	Description string
-}
-
 func goString(p *byte) string {
 	if p == nil {
 		return ""
@@ -123,11 +116,38 @@ type Port struct {
 	once    sync.Once
 }
 
+// The IP Helper functions that give the GUID of an interface; the syscall
+// package loads iphlpapi.dll from the system directory only.
+var (
+	iphlpapi     = syscall.NewLazyDLL("iphlpapi.dll")
+	pIndexToLUID = iphlpapi.NewProc("ConvertInterfaceIndexToLuid")
+	pLUIDToGUID  = iphlpapi.NewProc("ConvertInterfaceLuidToGuid")
+)
+
+// interfaceGUID returns the GUID of the interface with an index, as
+// {XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}.
+func interfaceGUID(index int) (string, error) {
+	for _, p := range []*syscall.LazyProc{pIndexToLUID, pLUIDToGUID} {
+		if err := p.Find(); err != nil {
+			return "", fmt.Errorf("%w: %v", profinet.ErrUnsupported, err)
+		}
+	}
+	var luid uint64
+	if r, _, _ := pIndexToLUID.Call(uintptr(index), uintptr(unsafe.Pointer(&luid))); r != 0 {
+		return "", fmt.Errorf("LUID of index %d: %w", index, syscall.Errno(r))
+	}
+	var g syscall.GUID
+	if r, _, _ := pLUIDToGUID.Call(uintptr(unsafe.Pointer(&luid)), uintptr(unsafe.Pointer(&g))); r != 0 {
+		return "", fmt.Errorf("GUID of index %d: %w", index, syscall.Errno(r))
+	}
+	return formatGUID(g.Data1, g.Data2, g.Data3, g.Data4), nil
+}
+
 // resolve maps a Windows interface name ("Ethernet") to its Npcap device
 // through the GUID the device name carries.
 func resolve(name string, opts Options) (dev string, mac ethernet.MAC, mtu int, err error) {
 	mtu = ethernet.DefaultMTU
-	if strings.HasPrefix(name, `\Device\NPF_`) {
+	if strings.HasPrefix(name, devicePrefix) {
 		return name, opts.MAC, mtu, nil
 	}
 	ifi, err := net.InterfaceByName(name)
@@ -138,10 +158,12 @@ func resolve(name string, opts Options) (dev string, mac ethernet.MAC, mtu int, 
 	if err != nil {
 		return "", mac, 0, err
 	}
-	for _, d := range devs {
-		if strings.EqualFold(d.Description, name) || strings.Contains(strings.ToLower(d.Description), strings.ToLower(name)) {
-			return d.Name, ethernet.MAC(ifi.HardwareAddr), ifi.MTU, nil
-		}
+	guid, err := interfaceGUID(ifi.Index)
+	if err != nil {
+		return "", mac, 0, fmt.Errorf("npcap: interface %q: %w", name, err)
+	}
+	if dev, ok := deviceOf(devs, guid); ok {
+		return dev, ethernet.MAC(ifi.HardwareAddr), ifi.MTU, nil
 	}
 	return "", mac, 0, fmt.Errorf("npcap: %w: no Npcap device for %q; pass the \\Device\\NPF_{GUID} name", profinet.ErrNotFound, name)
 }

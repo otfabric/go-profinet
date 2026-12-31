@@ -789,13 +789,18 @@ func FuzzServer(f *testing.F) {
 	f.Fuzz(func(t *testing.T, b []byte) {
 		_, _ = peer.WriteTo(b, s.LocalAddr())
 		// The server handles packets in order: a PING on a fresh activity
-		// is answered with NOCALL once b was processed.
+		// is answered with NOCALL once b was processed. The server drops a
+		// reply when maxReplies are being sent: the peer asks again.
 		probe := Header{Type: TypePing, DRep: le, Activity: NewRandomUUID(), SeqNum: 1}
 		_, _ = peer.WriteTo(probe.AppendTo(nil), s.LocalAddr())
-		for {
-			h, _, _, ok := peer.recv(5 * time.Second)
+		for asked := 1; ; {
+			h, _, _, ok := peer.recv(500 * time.Millisecond)
 			if !ok {
-				t.Fatal("server stopped answering")
+				if asked++; asked > 10 {
+					t.Fatal("server stopped answering")
+				}
+				_, _ = peer.WriteTo(probe.AppendTo(nil), s.LocalAddr())
+				continue
 			}
 			if h.Activity == probe.Activity {
 				if h.Type != TypeNoCall {
@@ -910,5 +915,34 @@ func TestClientActivity(t *testing.T) {
 	_ = c.Close()
 	if _, err := c.DoActivity(context.Background(), a, peer.LocalAddr(), Call{}); !errors.Is(err, profinet.ErrClosed) {
 		t.Fatalf("after close: %v", err)
+	}
+}
+
+// TestEvictionIsPerPeer: a peer that opens many activities loses its own;
+// the response to another peer's call stays for its retransmission.
+func TestEvictionIsPerPeer(t *testing.T) {
+	calls := 0
+	n := newMemNet()
+	sc, victim, flood := n.listen("server"), n.listen("victim"), n.listen("flood")
+	s := NewServer(sc, true, ServerOptions{Workers: 1})
+	defer func() { _ = s.Close(); _ = victim.Close(); _ = flood.Close() }()
+	s.Register(testIface, 1, HandlerFunc(func(context.Context, *Request) ([]byte, error) { calls++; return []byte("ok"), nil }))
+	h := reqHeader(NewRandomUUID(), 1)
+	victim.sendPkt(s.LocalAddr(), h, []byte("w"))
+	expect(t, victim, TypeResponse) // lost, as far as the peer knows
+	for range 200 {
+		f := reqHeader(NewRandomUUID(), 1)
+		f.Iface = NewRandomUUID()
+		flood.sendPkt(s.LocalAddr(), f, nil)
+		expect(t, flood, TypeReject)
+	}
+	victim.sendPkt(s.LocalAddr(), h, []byte("w"))
+	expect(t, victim, TypeResponse)
+	if st := s.Stats(); st.Retransmits != 1 {
+		t.Errorf("stats %+v", st)
+	}
+	_ = s.Close()
+	if calls != 1 {
+		t.Errorf("the handler ran %d times", calls)
 	}
 }

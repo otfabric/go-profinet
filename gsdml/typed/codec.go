@@ -44,7 +44,8 @@ func (d Decimal) Float64() (float64, error) {
 // pos records the document order of an element: the field (its index in
 // the struct's content fields) and the index within it.
 type pos struct {
-	f, i uint16
+	f uint16
+	i uint32
 }
 
 // validOrder reports whether an order record still describes the fields:
@@ -70,6 +71,9 @@ type buildError struct {
 	line int
 	path string
 	msg  string
+	// cause is the error of a value, whose identity (ErrResourceExhausted)
+	// is kept beside ErrMalformed.
+	cause error
 }
 
 func (e *buildError) Error() string {
@@ -81,8 +85,10 @@ func (e *buildError) Error() string {
 
 func (e *buildError) Is(target error) bool { return target == profinet.ErrMalformed }
 
+func (e *buildError) Unwrap() error { return e.cause }
+
 func attrError(n *Node, a xml.Attr, err error) error {
-	return &buildError{line: n.Line, path: n.Name.Local + "@" + a.Name.Local, msg: err.Error()}
+	return &buildError{line: n.Line, path: n.Name.Local + "@" + a.Name.Local, msg: err.Error(), cause: err}
 }
 
 func unknownAttr(n *Node, a xml.Attr) error {
@@ -94,7 +100,7 @@ func unknownElement(n, k *Node) error {
 }
 
 func valueError(n *Node, err error) error {
-	return &buildError{line: n.Line, path: n.Name.Local, msg: err.Error()}
+	return &buildError{line: n.Line, path: n.Name.Local, msg: err.Error(), cause: err}
 }
 
 func parseBoolValue(v string) (bool, error) {

@@ -76,8 +76,11 @@ func TestConcurrentAbortPathsOneTeardown(t *testing.T) {
 			h.instrument(d, 20*time.Millisecond)
 			p := n.peer(d, "192.168.0.2", true)
 			req := p.ioCAR()
-			// Outputs every 8 ms with a data hold time of 24 ms.
-			req.IOCRs[1].ReductionRatio, req.IOCRs[1].DataHoldFactor = 8, 3
+			// Outputs every 8 ms. With the shortest data hold time, 24 ms,
+			// a pause of the test's process expired the AR before its
+			// outputs flowed.
+			const hold = 512 * time.Millisecond
+			req.IOCRs[1].ReductionRatio, req.IOCRs[1].DataHoldFactor = 8, uint16(hold/(8*time.Millisecond))
 			resp := p.establish(req)
 			_, lo := p.openAlarms(req, resp, nil)
 			prov, a := outputs(d, p, req.AR.ARUUID)
@@ -104,7 +107,7 @@ func TestConcurrentAbortPathsOneTeardown(t *testing.T) {
 			// about to expire, a little earlier or later in each run.
 			close(stop)
 			<-sent
-			time.Sleep(time.Duration(10+rand.IntN(25)) * time.Millisecond)
+			time.Sleep(hold + time.Duration(rand.IntN(25)-14)*time.Millisecond)
 			closed := make(chan struct{})
 			rerun := make(chan error, 1)
 			leakcheck.Together(4, func(j int) {

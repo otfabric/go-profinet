@@ -27,5 +27,5 @@ The reference documents are in the repository root:
 [API.md](../API.md), [ARCHITECTURE.md](../ARCHITECTURE.md),
 [INTEROPERABILITY.md](../INTEROPERABILITY.md), [ERRORS.md](../ERRORS.md),
 [OBSERVABILITY.md](../OBSERVABILITY.md), [SECURITY.md](../SECURITY.md),
-[LIMITATIONS.md](../LIMITATIONS.md), [CONTRIBUTING.md](../CONTRIBUTING.md),
+[LIMITATIONS.md](../LIMITATIONS.md), [LIMITS.md](../LIMITS.md), [CONTRIBUTING.md](../CONTRIBUTING.md),
 [RELEASE.md](../RELEASE.md).

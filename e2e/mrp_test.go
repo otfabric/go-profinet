@@ -178,7 +178,7 @@ func TestMRPRecords(t *testing.T) {
 	dev, _ := e2.device("plain", "192.168.0.20", testModel(), nil)
 	_ = dev
 	ctrl2, _ := e2.controller("192.168.0.2")
-	cd2, _ := ctrl2.AddDevice(controller.DeviceConfig{StationName: "plain", Model: testModel()})
+	cd2, _ := ctrl2.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "plain", Model: testModel()})
 	waitState(t, cd2, controller.StateRunning, 10*time.Second)
 	if _, err := cd2.ReadRecord(ctx, controller.Record{Subslot: model.SubslotInterface, Index: pnio.IndexPDInterfaceMrpDataReal}, 0); err == nil {
 		t.Fatal("a device without MRP served PDInterfaceMrpDataReal")

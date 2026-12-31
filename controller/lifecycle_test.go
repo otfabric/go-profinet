@@ -139,7 +139,7 @@ func TestCloseConcurrent(t *testing.T) {
 	if _, ok := c.Device("dut"); ok {
 		t.Fatal("the device is still the controller's")
 	}
-	if _, err := c.AddDevice(DeviceConfig{StationName: "late", Model: testModel()}); !errors.Is(err, profinet.ErrClosed) {
+	if _, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "late", Model: testModel()}); !errors.Is(err, profinet.ErrClosed) {
 		t.Fatalf("AddDevice after Close: %v", err)
 	}
 	if s.left() != 0 {
@@ -160,10 +160,12 @@ func TestCallbacksMayUseTheDevice(t *testing.T) {
 			t.Error("the device is not the controller's inside a callback")
 			return
 		}
-		st, _ := d.State()
+		// The AR is there from the answer to the Connect on, a moment before
+		// the state follows, and the connection goes on between two calls: a
+		// state read after AR is Connecting at the earliest.
 		_ = d.Stats()
-		_, running := d.AR()
-		if running && st < StateParameterizing {
+		_, established := d.AR()
+		if st, _ := d.State(); established && st < StateConnecting {
 			t.Errorf("an AR in state %s", st)
 		}
 		_, _, _ = d.Input(1, 1)

@@ -510,3 +510,12 @@ func BenchmarkMuxDispatch(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.N)/time.Since(start).Seconds(), "frames/s")
 }
+
+// TestSubscribeWhileItEnds: a subscription made while the mux closes the
+// others is refused, not left open for good.
+func TestSubscribeWhileItEnds(t *testing.T) {
+	m := &Mux{maxLen: 64, ended: true, done: make(chan struct{})}
+	if s, err := m.Subscribe(func(*ethernet.Frame) bool { return true }, 1); !errors.Is(err, profinet.ErrClosed) {
+		t.Errorf("%v, %v", s, err)
+	}
+}

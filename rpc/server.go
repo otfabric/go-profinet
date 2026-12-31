@@ -8,6 +8,7 @@ import (
 	"errors"
 	"math"
 	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,8 +72,9 @@ type ServerOptions struct {
 	// DefaultMaxMessage.
 	MaxMessage int
 	// MaxActivities bounds the activities the server keeps state for.
-	// Zero means 64. A new activity beyond it is rejected with
-	// StatusServerTooBusy once no idle activity can be evicted.
+	// Zero means 64. A new activity beyond it takes the place of an idle
+	// one, of the address that has most of them; when none is idle it is
+	// rejected with StatusServerTooBusy.
 	MaxActivities int
 	// Workers bounds the handlers running at the same time; further
 	// complete requests wait for a worker (and are answered WORKING to a
@@ -111,6 +113,7 @@ type serverActivity struct {
 	asm      *reassembly
 	resp     [][]byte
 	addr     net.Addr
+	host     string // hostOf the address that opened it
 	lastSeen time.Time
 	// touched orders the activities by their last use for eviction; the
 	// clock cannot, as two uses can share a timestamp on Windows.
@@ -159,6 +162,8 @@ type Server struct {
 	clock    uint64 // the last value of serverActivity.touched
 
 	sem chan struct{}
+	// replies holds a token for each reply of the reader being sent.
+	replies chan struct{}
 	// x runs the handlers, so that Close waits for them within its bound
 	// and not for the one it is called from.
 	x *guard.Exec
@@ -206,6 +211,7 @@ func NewServer(conn net.PacketConn, owned bool, opts ServerOptions) *Server {
 		handlers: make(map[UUID]registration),
 		acts:     make(map[UUID]*serverActivity),
 		sem:      make(chan struct{}, opts.Workers),
+		replies:  make(chan struct{}, maxReplies),
 		x:        guard.NewExec(),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -350,7 +356,7 @@ func (s *Server) packet(addr net.Addr, h *Header, body []byte) {
 		s.mu.Unlock()
 		if resp != nil {
 			s.retransmits.Add(1)
-			s.write(resp, addr)
+			s.reply(resp, addr)
 			return
 		}
 		s.control(addr, h, t, nil)
@@ -391,7 +397,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 				s.mu.Unlock()
 				s.retransmits.Add(1)
 				if resp != nil {
-					s.write(resp, addr)
+					s.reply(resp, addr)
 				}
 				return
 			case actExecuting:
@@ -411,7 +417,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 				return
 			}
 			// A new call on this activity replaces the previous one.
-			*a = serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage)}
+			*a = serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: sourceHost(addr)}
 		}
 	} else {
 		if len(s.acts) >= s.opts.MaxActivities && !s.evictLocked() {
@@ -420,7 +426,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 			s.control(addr, h, TypeReject, s.status(h, StatusServerTooBusy))
 			return
 		}
-		a = &serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage)}
+		a = &serverActivity{seq: h.SeqNum, asm: newReassembly(s.opts.MaxMessage), host: sourceHost(addr)}
 		s.acts[h.Activity] = a
 	}
 	a.addr = addr
@@ -436,7 +442,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 		resp := a.resp
 		s.mu.Unlock()
 		s.rejected.Add(1)
-		s.write(resp, addr)
+		s.reply(resp, addr)
 		return
 	}
 	if !ok {
@@ -447,10 +453,12 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 	a.asm = nil
 	reg, known := s.handlers[h.Iface]
 	if !known || h.IfaceVersion&0xFFFF != uint32(reg.major) {
+		resp := s.faultPackets(h, true, StatusUnknownIf)
+		a.state, a.resp = actDone, resp
 		s.mu.Unlock()
 		s.requests.Add(1)
 		s.rejected.Add(1)
-		s.finish(h, a, s.faultPackets(h, true, StatusUnknownIf))
+		s.reply(resp, addr)
 		return
 	}
 	// The call's context starts now: HandlerTimeout bounds its wait for a
@@ -524,23 +532,45 @@ func (s *Server) touch(a *serverActivity) {
 	a.touched = s.clock
 }
 
-// evictLocked removes the idle activity used longest ago.
+// sourceHost is the source an activity counts for: the host, and for IPv6
+// its /64, of which one peer can have every address (the hosts of one /64
+// count as one source).
+func sourceHost(a net.Addr) string {
+	h := hostOf(a)
+	if ip, err := netip.ParseAddr(h); err == nil && ip.Is6() && !ip.Is4In6() {
+		if p, err := ip.WithZone("").Prefix(64); err == nil {
+			return p.String()
+		}
+	}
+	return h
+}
+
+// evictLocked removes an idle activity: of the address that holds most of
+// them, the one used longest ago. A peer that opens many activities so
+// loses its own, and not the response another peer may still ask for. That
+// does not hold against a peer that forges source addresses: each counts
+// for one.
 func (s *Server) evictLocked() bool {
-	var oldest UUID
-	var t uint64
-	found := false
+	idle := map[string]int{}
+	for _, a := range s.acts {
+		if a.state != actExecuting {
+			idle[a.host]++
+		}
+	}
+	var victim UUID
+	var v *serverActivity
 	for id, a := range s.acts {
 		if a.state == actExecuting {
 			continue
 		}
-		if !found || a.touched < t {
-			oldest, t, found = id, a.touched, true
+		if v == nil || idle[a.host] > idle[v.host] || idle[a.host] == idle[v.host] && a.touched < v.touched {
+			victim, v = id, a
 		}
 	}
-	if found {
-		delete(s.acts, oldest)
+	if v != nil {
+		delete(s.acts, victim)
 	}
-	return found
+	return v != nil
 }
 
 func (s *Server) finish(h *Header, a *serverActivity, pkts [][]byte) {
@@ -596,7 +626,28 @@ func (s *Server) control(addr net.Addr, h *Header, t PacketType, body []byte) {
 	if t == TypeFack {
 		rh.FragNum = h.FragNum
 	}
-	s.write([][]byte{single(rh, body)}, addr)
+	s.reply([][]byte{single(rh, body)}, addr)
+}
+
+// maxReplies bounds the replies of the reader being sent at the same time.
+const maxReplies = 32
+
+// reply sends what the reader answers by itself without holding it up: a
+// socket may wait for the peer's hardware address. Beyond maxReplies the
+// reply is dropped, and the peer asks again, as for one lost.
+func (s *Server) reply(pkts [][]byte, addr net.Addr) {
+	select {
+	case s.replies <- struct{}{}:
+	default:
+		s.log.Debugf("rpc: reply to %s dropped: %d are being sent", addr, maxReplies)
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer func() { <-s.replies }()
+		s.write(pkts, addr)
+	}()
 }
 
 func (s *Server) write(pkts [][]byte, addr net.Addr) {

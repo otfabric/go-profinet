@@ -153,9 +153,23 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 	if err != nil {
 		return nil, err
 	}
+	plugged := 0
+	m.Each(func(model.PluggedSubmodule) { plugged++ })
+	if plugged > maxModuleSubmodules {
+		return nil, fmt.Errorf("gsdml: %w: the model has %d plugged submodules, more than the %d a C_SDU carries", profinet.ErrInvalidConfig, plugged, maxModuleSubmodules)
+	}
 	plan := &ParameterPlan{Writes: []PlannedWrite{}, Issues: []Issue{}}
+	pl := &planner{conv: newConv(doc), dap: dap, sets: newValueSets(), types: map[submoduleType]*plannedType{},
+		checks: map[*ParameterRecord][]Issue{}}
+	omitted := 0
+	report := func(issues []Issue) {
+		n := min(len(issues), maxPlanIssues-len(plan.Issues))
+		plan.Issues = append(plan.Issues, issues[:n]...)
+		omitted += len(issues) - n
+	}
 	fail := func(err error) (*ParameterPlan, error) {
 		plan.Writes = nil
+		closeIssues(plan, omitted)
 		return plan, err
 	}
 	// Both sets are a fixed 8 KiB: parsed once for the DAP, and once per
@@ -164,6 +178,7 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 	physical := physicalSet.parse(dap.PhysicalSlots)
 	var writes []PlannedWrite
 	var planErr error
+	octets, records := 0, 0
 	m.Each(func(p model.PluggedSubmodule) {
 		if planErr != nil {
 			return
@@ -174,35 +189,47 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 				planErr = fmt.Errorf("gsdml: %w: %s: slot %d is not in the PhysicalSlots %q of device access point %s", profinet.ErrInvalidConfig, pos, p.Slot, clip(dap.PhysicalSlots), clip(dap.ID))
 				return
 			}
-			if list, ok := allowedInSlots(ap, dap, p.ModuleIdent); ok && slots.parse(list) && !slots.has(p.Slot) {
+			if list, ok := pl.allowedInSlots(ap, p.ModuleIdent); ok && slots.parse(list) && !slots.has(p.Slot) {
 				planErr = fmt.Errorf("gsdml: %w: %s: module 0x%08X is not allowed in slot %d (AllowedInSlots %q)", profinet.ErrInvalidConfig, pos, p.ModuleIdent, p.Slot, clip(list))
 				return
 			}
 		}
-		if p.Slot == 0 && (systemDefined(dap, p.Submodule.IdentNumber) || configurablePort(ap, dap.UseableSubmodules, p.Submodule.IdentNumber)) {
+		st := pl.submodule(ap, p.Slot == 0, p.ModuleIdent, p.Submodule.IdentNumber)
+		if st.pdev {
 			// An interface or a port, built in or configurable: no
 			// ParameterRecordDataItem here (neither ToModel nor
 			// Configuration.Resolve converts one); its PDev records are
 			// the controller's (PeerChecks, MRP).
 			return
 		}
-		recs, cref, err := submoduleParameters(doc, dap.ID, p.ModuleIdent, p.Submodule.IdentNumber)
-		if err != nil {
+		if err := st.err; err != nil {
 			if errors.Is(err, profinet.ErrNotFound) {
 				err = fmt.Errorf("%w: %s: the model does not match the file: %w", profinet.ErrInvalidConfig, pos, err)
 			}
 			planErr = err
 			return
 		}
-		if cref != nil {
-			if planErr = configurableSubslot(pos, cref, p.Submodule.Subslot); planErr != nil {
+		// As in model.Device.Validate, and before the writes are made.
+		if records += len(st.recs); records > maxPluggedRecords {
+			planErr = fmt.Errorf("gsdml: %w: more than %d parameter records in the plugged submodules", profinet.ErrInvalidConfig, maxPluggedRecords)
+			return
+		}
+		if st.ref != nil {
+			if planErr = configurableSubslot(pos, st.ref, p.Submodule.Subslot); planErr != nil {
 				return
 			}
 		}
-		ws, issues, err := planSubmodule(p, pos, recs, values, opts)
-		plan.Issues = append(plan.Issues, issues...)
+		ws, issues, err := pl.planSubmodule(p, pos, st.recs, values, opts)
+		report(issues)
 		if err != nil {
 			planErr = err
+			return
+		}
+		for i := range ws {
+			octets += len(ws[i].Write.Data)
+		}
+		if octets > MaxModelRecordOctets {
+			planErr = fmt.Errorf("gsdml: %w: parameter records of more than %d octets in the plugged submodules", profinet.ErrResourceExhausted, MaxModelRecordOctets)
 			return
 		}
 		writes = append(writes, ws...)
@@ -216,7 +243,84 @@ func PlanParameters(doc *Document, m *model.Device, opts PlanOptions) (*Paramete
 		}
 	}
 	plan.Writes = append(plan.Writes, writes...)
+	closeIssues(plan, omitted)
 	return plan, nil
+}
+
+// maxPlanIssues is the number of issues a plan lists; one more with the
+// rule "limit" counts those beyond it.
+const maxPlanIssues = 1 << 14
+
+func closeIssues(plan *ParameterPlan, omitted int) {
+	if omitted > 0 {
+		plan.Issues = append(plan.Issues, Issue{Severity: SeverityWarning, Rule: ruleLimit,
+			Message: fmt.Sprintf("%d more issues are not listed: a plan lists the first %d", omitted, maxPlanIssues)})
+	}
+}
+
+// planner is what one PlanParameters knows of the file: the submodules in
+// many slots are of few types, and each type is worked out once.
+type planner struct {
+	conv   *conv
+	dap    *DeviceAccessPointItem
+	sets   *valueSets
+	types  map[submoduleType]*plannedType
+	checks map[*ParameterRecord][]Issue
+}
+
+type submoduleType struct {
+	dap               bool
+	module, submodule uint32
+}
+
+// plannedType is a submodule of the file: pdev for an interface or a port,
+// which has no records here, else its records, or why there are none, and
+// its reference when it is a configurable one.
+type plannedType struct {
+	pdev bool
+	recs []ParameterRecord
+	ref  *configurableRef
+	err  error
+}
+
+// afterType, when a test set it, is called for each submodule type a plan
+// works out.
+var afterType func()
+
+func (pl *planner) submodule(ap *ApplicationProcess, dap bool, module, submodule uint32) *plannedType {
+	k := submoduleType{dap, module, submodule}
+	st := pl.types[k]
+	if st == nil {
+		st = &plannedType{pdev: dap && (systemDefined(pl.dap, submodule) || configurablePort(pl.conv.submodules(ap), pl.dap.UseableSubmodules, submodule))}
+		if !st.pdev {
+			st.recs, st.ref, st.err = pl.conv.submoduleParameters(pl.dap.ID, module, submodule)
+		}
+		pl.types[k] = st
+		if afterType != nil {
+			afterType()
+		}
+	}
+	return st
+}
+
+// allowedInSlots returns the AllowedInSlots of the DAP's reference to the
+// module with ident number ident; ok is false when it gives none.
+func (pl *planner) allowedInSlots(ap *ApplicationProcess, ident uint32) (string, bool) {
+	if pl.conv.useableModule(ap, pl.dap, ident) == nil {
+		return "", false
+	}
+	list := pl.conv.useable[ident].allowed
+	return list, list != ""
+}
+
+// check is ParameterRecord.Check, once per record of the file.
+func (pl *planner) check(r *ParameterRecord) []Issue {
+	is, ok := pl.checks[r]
+	if !ok {
+		is = r.check(pl.sets)
+		pl.checks[r] = is
+	}
+	return is
 }
 
 // configurableSubslot checks the subslot of a plugged configurable
@@ -277,21 +381,6 @@ func findDAP(doc *Document, id string) (*DeviceAccessPointItem, *ApplicationProc
 	return nil, nil, fmt.Errorf("gsdml: device access point %q: %w", clip(id), profinet.ErrNotFound)
 }
 
-// allowedInSlots returns the AllowedInSlots of the DAP's reference to the
-// module with ident number ident; ok is false when it gives none.
-func allowedInSlots(ap *ApplicationProcess, dap *DeviceAccessPointItem, ident uint32) (string, bool) {
-	mi := useableModule(ap, dap, ident)
-	if mi == nil {
-		return "", false
-	}
-	for _, ref := range dap.UseableModules.ModuleItemRefs {
-		if collapseSpace(ref.ModuleItemTarget) == collapseSpace(mi.ID) && ref.AllowedInSlots != "" {
-			return ref.AllowedInSlots, true
-		}
-	}
-	return "", false
-}
-
 // systemDefined reports whether the DAP's SystemDefinedSubmoduleList has
 // an interface or a port submodule with ident number ident.
 func systemDefined(dap *DeviceAccessPointItem, ident uint32) bool {
@@ -339,7 +428,7 @@ func indexValues(vs []ParameterValues) (map[valuesKey]*indexedValues, error) {
 
 // planSubmodule builds the writes of one plugged submodule, in transfer
 // order.
-func planSubmodule(p model.PluggedSubmodule, pos string, recs []ParameterRecord, values map[valuesKey]*indexedValues, opts PlanOptions) ([]PlannedWrite, []Issue, error) {
+func (pl *planner) planSubmodule(p model.PluggedSubmodule, pos string, recs []ParameterRecord, values map[valuesKey]*indexedValues, opts PlanOptions) ([]PlannedWrite, []Issue, error) {
 	var issues []Issue
 	prefix := func(is []Issue) {
 		for _, i := range is {
@@ -383,7 +472,7 @@ func planSubmodule(p model.PluggedSubmodule, pos string, recs []ParameterRecord,
 				set[f] = val
 			}
 		}
-		is := r.Check()
+		is := pl.check(r)
 		prefix(is)
 		for _, i := range is {
 			if i.Severity == SeverityError {

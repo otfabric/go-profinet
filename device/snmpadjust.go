@@ -41,7 +41,8 @@ type storedSNMP struct {
 // community, which every access the device stores has.
 func (s *storedSNMP) validate() error {
 	if s.Control > pnio.SNMPReadWrite || s.ReadOnly == "" {
-		return fmt.Errorf("SNMP access %s with read-only community %q", s.Control, s.ReadOnly)
+		// The community is a secret: the error says only whether there is one.
+		return fmt.Errorf("SNMP access %s, read-only community set: %t", s.Control, s.ReadOnly != "")
 	}
 	return nil
 }
@@ -104,7 +105,7 @@ func (d *Device) readSNMPRecord(q pnio.ReadReq) (b []byte, handled bool, err err
 
 // writeSNMPRecord serves a write of CIMSNMPAdjust (CIMSNMPReal is read
 // only).
-func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []byte) (handled bool, err error) {
+func (d *Device) writeSNMPRecord(ctx context.Context, w *ar, q pnio.WriteReq, data []byte) (handled bool, err error) {
 	if !d.snmpAdjustable() || (q.Index != pnio.IndexCIMSNMPAdjust && q.Index != pnio.IndexCIMSNMPReal) {
 		return false, nil
 	}
@@ -126,7 +127,10 @@ func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []by
 	// each computes the new access from the one in force, saves it, then
 	// applies it.
 	var next storedSNMP
-	err = d.persistApply(ctx, func(p *persisted) {
+	err = d.persistApply(ctx, func(p *persisted) error {
+		if err := w.live(); err != nil {
+			return err
+		}
 		d.mu.Lock()
 		next = storedSNMP{ReadOnly: d.cfg.SNMP.Community}
 		if d.snmpAdj != nil {
@@ -142,6 +146,7 @@ func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []by
 		}
 		s := next
 		p.SNMP = &s
+		return nil
 	}, func() {
 		d.mu.Lock()
 		d.snmpAdj = &next
@@ -153,15 +158,4 @@ func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []by
 	}
 	d.log.Infof("device: SNMP access set to %s by CIMSNMPAdjust", next.Control)
 	return true, nil
-}
-
-// resetSNMP returns the SNMP access to the configuration
-// (ResetToFactory of the communication parameters).
-func (d *Device) resetSNMP() error {
-	return d.persistApply(d.ctx, func(p *persisted) { p.SNMP = nil }, func() {
-		d.mu.Lock()
-		d.snmpAdj = nil
-		d.applySNMPLocked()
-		d.mu.Unlock()
-	})
 }

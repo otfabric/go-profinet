@@ -108,6 +108,7 @@ func TestPeerCheck(t *testing.T) {
 	sw, swNode := e.device("sw-1", "192.168.0.11", testModel(), nil)
 	alarms := make(chan controller.AlarmEvent, 64)
 	_, _, cd := running(t, e, "io-1", "192.168.0.10", controller.DeviceConfig{
+		DataHoldFactor: stallHold, WatchdogFactor: stallHold,
 		PeerChecks: []controller.PeerCheck{{Station: "sw-1", Port: "port-001"}},
 		OnAlarm:    func(a controller.AlarmEvent) { alarms <- a },
 	})
@@ -163,7 +164,7 @@ func TestPeerCheckConfig(t *testing.T) {
 		"twice":           {{Station: "a", Port: "port-001"}, {Subslot: model.SubslotPort1, Station: "b", Port: "port-001"}},
 		"without station": {{Port: "port-001"}},
 	} {
-		if _, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "x", Model: testModel(), PeerChecks: checks}); !errors.Is(err, profinet.ErrInvalidConfig) {
+		if _, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "x", Model: testModel(), PeerChecks: checks}); !errors.Is(err, profinet.ErrInvalidConfig) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}

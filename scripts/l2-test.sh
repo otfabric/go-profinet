@@ -32,7 +32,8 @@ ip link set pnD up
 sysctl -qw net.ipv6.conf.pnC.disable_ipv6=1 net.ipv6.conf.pnD.disable_ipv6=1 2>/dev/null || true
 ip addr add 192.0.2.1/24 dev pnC
 ip neigh replace 192.0.2.2 lladdr "$(cat /sys/class/net/pnD/address)" dev pnC nud permanent
-export PROFINET_L2_CSUM_TX=pnC PROFINET_L2_CSUM_RX=pnD
+export PROFINET_L2_IFACE_C=pnC PROFINET_L2_IFACE_D=pnD
+export PROFINET_L2_CSUM_TX=pnC PROFINET_L2_CSUM_RX=pnD PROFINET_L2_REQUIRE=1
 go test -race -count=1 -v "$@" ./l2/afpacket ./l2/osport
 # Allocations are counted without the race detector, which allocates.
 go test -count=1 -v -run 'TestNoAllocations' "$@" ./l2/afpacket

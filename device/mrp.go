@@ -56,7 +56,9 @@ type MRPConfig struct {
 
 // mrpState is the device's MRP state, guarded by Device.mu.
 type mrpState struct {
-	cfg     MRPConfig
+	cfg MRPConfig
+	// base is the configuration the device started with.
+	base    MRPConfig
 	ent     *mrp.Entity
 	adjust  *pnio.PDInterfaceMrpDataAdjust
 	portAdj map[uint16]*pnio.PDPortMrpData
@@ -112,7 +114,7 @@ func (d *Device) startMRP() error {
 	}
 	// The LLDP agents, already sending, read it (mrpLLDP).
 	d.mu.Lock()
-	d.mrpSt = &mrpState{cfg: c, portAdj: map[uint16]*pnio.PDPortMrpData{}}
+	d.mrpSt = &mrpState{cfg: c, base: c, portAdj: map[uint16]*pnio.PDPortMrpData{}}
 	d.mu.Unlock()
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
@@ -192,6 +194,44 @@ func (d *Device) stopMRP() {
 	}
 	d.mrpMu.Unlock()
 	d.mrpWG.Wait()
+}
+
+// resetMRP puts MRP back to the configuration the device started with and
+// removes the written records.
+func (d *Device) resetMRP() {
+	d.mrpMu.Lock()
+	defer d.mrpMu.Unlock()
+	d.mu.Lock()
+	st := d.mrpSt
+	if st == nil || st.closed {
+		d.mu.Unlock()
+		return
+	}
+	same := st.cfg == st.base && (st.ent != nil) == (st.cfg.Role != mrp.RoleDisabled)
+	st.cfg, st.adjust, st.check = st.base, nil, nil
+	st.portAdj = map[uint16]*pnio.PDPortMrpData{}
+	d.pd.gen++
+	d.mu.Unlock()
+	defer d.pokePDev()
+	if same {
+		return
+	}
+	if err := d.setMRPRole(st.base.Role, st.base.Domain, st.base.DomainName); err != nil {
+		d.log.Errorf("device: MRP: reset to %s: %v; no MRP entity runs", st.base.Role, err)
+		d.recoverMRPAfter(st, err)
+	}
+}
+
+// recoverMRPAfter starts the recovery after a start that failed for a
+// reason of the moment; mrpMu held.
+func (d *Device) recoverMRPAfter(st *mrpState, err error) {
+	if errors.Is(err, profinet.ErrInvalidConfig) || errors.Is(err, profinet.ErrClosed) {
+		return
+	}
+	d.mu.Lock()
+	gen := st.gen
+	d.mu.Unlock()
+	d.recoverMRP(gen)
 }
 
 // recoverMRP starts the entity of the configuration again after a
@@ -392,7 +432,7 @@ func (d *Device) mrpDomainMismatch(subslot uint16, peer lldp.Neighbor, found boo
 // writeMRPCheck serves a write of PDInterfaceMrpDataCheck: version 1.0
 // (one MRP instance), the device's own domain, and no check but the
 // MRP_DomainUUID one.
-func (d *Device) writeMRPCheck(st *mrpState, data []byte) error {
+func (d *Device) writeMRPCheck(w *ar, st *mrpState, data []byte) error {
 	blk, err := oneBlock(data)
 	if err != nil {
 		return err
@@ -415,6 +455,10 @@ func (d *Device) writeMRPCheck(st *mrpState, data []byte) error {
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return err
+	}
 	if c.Domain != st.cfg.Domain {
 		d.mu.Unlock()
 		return rwErr(pnio.RWInvalidParameter)
@@ -469,7 +513,7 @@ func writtenProfile(a *pnio.PDInterfaceMrpDataAdjust, cur mrp.Profile) (mrp.Prof
 
 // writeMRP serves a write of an MRP record; handled is false for other
 // indexes.
-func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error) {
+func (d *Device) writeMRP(w *ar, q pnio.WriteReq, data []byte) (handled bool, err error) {
 	if !isMRPIndex(q.Index) {
 		return false, nil
 	}
@@ -486,7 +530,7 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 		if !isInterface(q.Slot, q.Subslot) {
 			return true, errInvalidIndex
 		}
-		return true, d.writeMRPCheck(st, data)
+		return true, d.writeMRPCheck(w, st, data)
 	default:
 	}
 	blk, err := oneBlock(data)
@@ -507,6 +551,9 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 		defer d.mrpMu.Unlock()
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		if err := w.live(); err != nil {
+			return true, err
+		}
 		if !d.isRingPort(q.Subslot) || p.Domain != st.cfg.Domain {
 			return true, rwErr(pnio.RWInvalidParameter)
 		}
@@ -526,6 +573,10 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
 	d.mu.Lock()
+	if err := w.live(); err != nil {
+		d.mu.Unlock()
+		return true, err
+	}
 	// Everything is checked before anything changes: a refused write
 	// leaves the role, the priority and the timers as they were.
 	prof, ok := writtenProfile(&a, st.cfg.Profile)
@@ -581,12 +632,7 @@ func (d *Device) writeMRP(q pnio.WriteReq, data []byte) (handled bool, err error
 			// an entity is not established. A failure of the moment is
 			// retried (recoverMRP); one of the configuration is not.
 			d.log.Errorf("device: MRP: restoring %s: %v; no MRP entity runs", prevCfg.Role, rerr)
-			if !errors.Is(rerr, profinet.ErrInvalidConfig) && !errors.Is(rerr, profinet.ErrClosed) {
-				d.mu.Lock()
-				gen := st.gen
-				d.mu.Unlock()
-				d.recoverMRP(gen)
-			}
+			d.recoverMRPAfter(st, rerr)
 		}
 		return true, rwErr(pnio.RWInvalidParameter)
 	}

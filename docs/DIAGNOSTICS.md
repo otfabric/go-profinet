@@ -176,6 +176,8 @@ name>", which matches the expected port "port-001". Records the device does
 not implement are refused, never stored: MAU type, link state and line
 delay checks, domain, multicast, MAU, link-state and preamble adjustments,
 with PNIORW 0xA9 "feature not supported" (p-net answers 0xB4; the code PI
-specifies is not public). The checks and adjustments last as long as the
-device runs (no persistence; a controller writes them at every Connect).
+specifies is not public). The checks and adjustments are not stored: they end
+with the next IOCAR that takes the port, a change of the port's owner, a DCP
+reset of all data and `Device.Close`; a controller writes them at every
+Connect.
 Evidence: [research/EVIDENCE-DCP-PDEV.md](research/EVIDENCE-DCP-PDEV.md).

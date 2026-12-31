@@ -43,7 +43,8 @@ type SNMPConfig struct {
 	// communication parameters. The agent stays read-only: with
 	// "read-write" access it accepts both communities and answers every
 	// SetRequest as read-only. A write comes from the AR that owns the
-	// interface submodule, or from an IOSAR; Config.Authorize decides it
+	// interface submodule, from any AR while none owns it, or from an
+	// IOSAR; Config.Authorize decides it
 	// like every record. The layout and the behaviour follow Wireshark and
 	// p-net (snmpadjust.go); PI's Security Class 1 guideline was not
 	// read. false, the default, leaves both records to the Handler, as

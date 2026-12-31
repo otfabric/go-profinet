@@ -19,7 +19,7 @@ func TestApplicationStop(t *testing.T) {
 	e := newEnv(t, 1)
 	dev, _ := e.device("dut", "192.168.0.10", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReconnectMin: 10 * time.Millisecond})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), ReconnectMin: 10 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/dcp"
@@ -74,6 +76,9 @@ type storedIM struct {
 	IM2 pnio.IM2 `json:"im2"`
 	IM3 pnio.IM3 `json:"im3"`
 	IM4 []byte   `json:"im4"`
+	// Text are the octets of the texts above (function, location, date,
+	// descriptor), when they are no UTF-8, which JSON would replace.
+	Text [][]byte `json:"text,omitempty"`
 }
 
 func toStoredIP(s dcp.IPSuite) *storedIP {
@@ -110,7 +115,14 @@ func (s *storedIP) suite() (dcp.IPSuite, error) {
 }
 
 func toStoredIM(m IMData) *storedIM {
-	return &storedIM{IM1: m.IM1, IM2: m.IM2, IM3: m.IM3, IM4: append([]byte(nil), m.IM4.Signature[:]...)}
+	s := &storedIM{IM1: m.IM1, IM2: m.IM2, IM3: m.IM3, IM4: append([]byte(nil), m.IM4.Signature[:]...)}
+	texts := []string{m.IM1.TagFunction, m.IM1.TagLocation, m.IM2.Date, m.IM3.Descriptor}
+	if !utf8.ValidString(strings.Join(texts, "\x00")) {
+		for _, t := range texts {
+			s.Text = append(s.Text, []byte(t))
+		}
+	}
+	return s
 }
 
 func (s *storedIM) data() (IMData, error) {
@@ -119,6 +131,14 @@ func (s *storedIM) data() (IMData, error) {
 	}
 	m := IMData{IM1: s.IM1, IM2: s.IM2, IM3: s.IM3}
 	copy(m.IM4.Signature[:], s.IM4)
+	switch len(s.Text) {
+	case 0:
+	case 4:
+		m.IM1 = pnio.IM1{TagFunction: string(s.Text[0]), TagLocation: string(s.Text[1])}
+		m.IM2.Date, m.IM3.Descriptor = string(s.Text[2]), string(s.Text[3])
+	default:
+		return IMData{}, fmt.Errorf("I&M1 to I&M3 with %d texts", len(s.Text))
+	}
 	return m, nil
 }
 
@@ -162,8 +182,19 @@ func (d *Device) loadState() {
 	if p.IP != nil {
 		d.ip, d.ipDHCP = ip, false
 	}
-	for _, o := range p.DHCP {
-		d.dhcp = setDHCP(d.dhcp, o)
+	if len(p.DHCP) > 0 {
+		id := station{d}.Identity()
+		for _, o := range p.DHCP {
+			id.DHCP = setDHCP(id.DHCP, o)
+		}
+		if fitsIdentify(id) {
+			d.dhcp = id.DHCP
+		} else {
+			// Stored before SetDHCP refused them: the device would not
+			// be found. The next save drops them.
+			d.stored.DHCP = nil
+			d.log.Warnf("device: the stored DHCP options do not fit an Identify response: not used")
+		}
 	}
 	if p.IM != nil {
 		d.im = im
@@ -207,7 +238,7 @@ func (d *Device) persist(change func(p *persisted)) error {
 	if d.cfg.Store == nil {
 		return nil
 	}
-	return d.persistApply(d.ctx, change, nil)
+	return d.persistApply(d.ctx, func(p *persisted) error { change(p); return nil }, nil)
 }
 
 // persistApply saves the stored state with change applied and, once the
@@ -224,13 +255,58 @@ func (d *Device) persist(change func(p *persisted)) error {
 // the change), and the device then refuses changes until it has read
 // the store back, once no save runs any more, and restored the state it
 // runs with (reconcile). The device publishes only what was saved.
-// Without a store, change and apply run as they would with one.
-func (d *Device) persistApply(ctx context.Context, change func(p *persisted), apply func()) error {
+// Without a store, change and apply run as they would with one. An error
+// of change refuses the change: nothing is saved and it is returned.
+func (d *Device) persistApply(ctx context.Context, change func(p *persisted) error, apply func()) error {
+	return d.persistDecided(ctx, change, nil, apply)
+}
+
+// persistSet saves what a DCP Set changes and lets the application carry
+// it out. A Set that decide refuses leaves the stored state as it was: no
+// other change is saved between the two.
+func (d *Device) persistSet(change func(p *persisted) error, decide func() dcp.BlockError) dcp.BlockError {
+	code := dcp.BlockErrorNone
+	err := d.persistDecided(d.ctx, change, func() error {
+		if code = decide(); code != dcp.BlockErrorNone {
+			return errSetRefused
+		}
+		return nil
+	}, nil)
+	if err != nil && code == dcp.BlockErrorNone {
+		return dcp.BlockErrorResource
+	}
+	return code
+}
+
+// errSetRefused is a DCP Set the application did not carry out.
+var errSetRefused = errors.New("device: Set refused")
+
+// persistDecided is persistApply with a decision between the save and
+// apply: when decide (nil: none) fails, the store gets back the state it
+// had, or is left uncertain until the device has restored it (reconcile),
+// and the error of decide is returned. The change keeps the store until
+// then. decide runs without storeMu and may call the application; what it
+// waits for is bounded.
+func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) error, decide func() error, apply func()) error {
 	d.storeMu.Lock()
+	// decided asks decide without storeMu.
+	decided := func() error {
+		if decide == nil {
+			return nil
+		}
+		d.storeMu.Unlock()
+		defer d.storeMu.Lock()
+		return decide()
+	}
 	if d.cfg.Store == nil {
 		defer d.storeMu.Unlock()
 		var p persisted
-		change(&p)
+		if err := change(&p); err != nil {
+			return err
+		}
+		if err := decided(); err != nil {
+			return err
+		}
 		if apply != nil {
 			apply()
 		}
@@ -243,12 +319,19 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted), ap
 	p := d.stored
 	p.Version = persistVersion
 	p.DHCP = cloneDHCP(p.DHCP)
-	change(&p)
+	if err := change(&p); err != nil {
+		d.storeSaving = false
+		d.storeMu.Unlock()
+		return err
+	}
 	b, err := json.Marshal(p)
 	if err != nil || bytes.Equal(b, d.savedRaw) {
 		// An unchanged state is not saved again: a repeated request (a
 		// DCP Set retransmitted) keeps the previous version a store
 		// holds for recovery.
+		if err == nil {
+			err = decided()
+		}
 		if err == nil && apply != nil {
 			apply()
 		}
@@ -260,7 +343,7 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted), ap
 	err = d.storeCall(ctx, func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, b) })
 	d.storeMu.Lock()
 	defer d.storeMu.Unlock()
-	d.storeSaving = false
+	defer func() { d.storeSaving = false }()
 	if err != nil {
 		d.storeStats.Failed++
 		// A save that never started leaves the store as it was.
@@ -271,6 +354,18 @@ func (d *Device) persistApply(ctx context.Context, change func(p *persisted), ap
 		return fmt.Errorf("device: save state: %w", err)
 	}
 	d.storeStats.Saved++
+	if err := decided(); err != nil {
+		d.storeFenced = true
+		d.storeMu.Unlock()
+		rerr := d.reconcile(d.ctx)
+		d.storeMu.Lock()
+		if rerr != nil {
+			d.log.Warnf("device: restore stored state %q: %v", d.storeKey, rerr)
+			return err
+		}
+		d.storeFenced = false
+		return err
+	}
 	d.stored = p
 	d.savedRaw = b
 	if apply != nil {
@@ -378,10 +473,14 @@ func (d *Device) storeCall(rctx context.Context, f func(ctx context.Context) err
 // writeIM changes the I&M records, saving them first: a failed save is
 // an application write error and changes nothing; a write that comes
 // while another change is being saved is refused with "resource busy".
-// ctx is the write request's (persistApply).
-func (d *Device) writeIM(ctx context.Context, set func(m *IMData)) error {
+// ctx is the write request's (persistApply), a its AR: a write whose AR
+// ended before its save began changes nothing.
+func (d *Device) writeIM(ctx context.Context, a *ar, set func(m *IMData)) error {
 	var im IMData
-	err := d.persistApply(ctx, func(p *persisted) {
+	err := d.persistApply(ctx, func(p *persisted) error {
+		if err := a.live(); err != nil {
+			return err
+		}
 		d.mu.Lock()
 		im = d.im
 		d.mu.Unlock()
@@ -389,6 +488,7 @@ func (d *Device) writeIM(ctx context.Context, set func(m *IMData)) error {
 		if d.cfg.Store != nil {
 			p.IM = toStoredIM(im)
 		}
+		return nil
 	}, func() {
 		d.mu.Lock()
 		d.im = im
@@ -406,6 +506,8 @@ func storeRWErr(err error) error {
 		return nil
 	case errors.Is(err, errStoreBusy):
 		return rwErr(pnio.RWResourceBusy)
+	case errors.Is(err, errAREnded):
+		return err
 	default:
 		return rwErr(pnio.RWWriteError)
 	}

@@ -193,3 +193,77 @@ func TestSetGuardRefusedStopEndsNothing(t *testing.T) {
 		t.Fatalf("other requester after the transaction %v", got)
 	}
 }
+
+// closingFake rejects Sets from its first SetName on.
+type closingFake struct{ *guardFake }
+
+func (c closingFake) SetName(name string, permanent bool) BlockError {
+	defer c.reject.Store(true)
+	return c.guardFake.SetName(name, permanent)
+}
+
+// TestSetGuardAskedPerBlock: a station that begins to reject Sets while
+// one is carried out is not changed by the blocks that follow.
+func TestSetGuardAskedPerBlock(t *testing.T) {
+	n := vnet.New(5)
+	defer func() { _ = n.Close() }()
+	ep, err := n.NewEndpoint(vnet.EndpointConfig{MAC: devMAC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := l2.NewMux(ep)
+	defer func() { _ = m.Close() }()
+	st := closingFake{&guardFake{fakeStation: testStation()}}
+	r, err := NewResponder(m, st, ResponderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	e := &txEnv{r: r, st: st.fakeStation, a: newRaw(t, n, ethernet.MAC{2, 0, 0, 0, 0, 0xA1})}
+	got := blockErrors(t, e.call(t, e.a, ServiceSet, 1, nameBlock("first"), nameBlock("second")))
+	if want := []BlockError{BlockErrorNone, BlockErrorSetNotPossible}; !slices.Equal(got, want) {
+		t.Errorf("answers %v, want %v", got, want)
+	}
+	if name := st.Identity().NameOfStation; name != "first" {
+		t.Errorf("name %q", name)
+	}
+}
+
+// TestSetBlocksBound: a Set of as many blocks as an answer holds is carried
+// out and answered, one of more changes nothing.
+func TestSetBlocksBound(t *testing.T) {
+	e, _ := newGuardTxEnv(t)
+	blocks := func(n int, name string) []Block {
+		bs := []Block{nameBlock(name)}
+		for len(bs) < n {
+			bs = append(bs, Block{ID: 0x0201, HasInfo: true})
+		}
+		return bs
+	}
+	if got := blockErrors(t, e.call(t, e.a, ServiceSet, 1, blocks(maxSetBlocks, "a")...)); len(got) != maxSetBlocks || got[0] != BlockErrorNone {
+		t.Fatalf("%d answers", len(got))
+	}
+	ignored := e.r.Stats().Ignored
+	e.a.send(t, devMAC, &Frame{FrameID: FrameIDGetSet, Service: ServiceSet, Type: TypeRequest, Xid: 2, Blocks: blocks(maxSetBlocks+1, "b")})
+	waitUntil(t, "the Set to be ignored", func() bool { return e.r.Stats().Ignored == ignored+1 })
+	if name := e.st.Identity().NameOfStation; name != "a" {
+		t.Errorf("name %q", name)
+	}
+}
+
+// TestGetOfManySelectors: a Get whose answer cannot fit a frame costs no
+// more than the frame: the answer is not built for the selectors beyond it.
+func TestGetOfManySelectors(t *testing.T) {
+	r := newTxEnv(t, ResponderOptions{}).r
+	get := func(n int) float64 {
+		f := &Frame{Service: ServiceGet}
+		for range n {
+			f.Blocks = append(f.Blocks, Block{ID: AllSelector})
+		}
+		return testing.AllocsPerRun(20, func() { r.handleGet(context.Background(), ethernet.MAC{2}, f) })
+	}
+	few, many := get(100), get(700)
+	if many > few+20 {
+		t.Errorf("%v allocations for 700 selectors, %v for 100", many, few)
+	}
+}

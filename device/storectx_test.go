@@ -48,7 +48,7 @@ func TestStoreSaveEndsWithItsRequest(t *testing.T) {
 	ctx, cancel := context.WithCancel(guard.WithReservation(context.Background(), r))
 	defer cancel()
 	res := make(chan error, 1)
-	go func() { res <- d.writeIM(ctx, func(m *IMData) { m.IM1.TagFunction = "cancelled" }) }()
+	go func() { res <- d.writeIM(ctx, &ar{}, func(m *IMData) { m.IM1.TagFunction = "cancelled" }) }()
 	within(t, entered, "the save")
 	start := time.Now()
 	cancel()

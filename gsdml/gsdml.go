@@ -73,10 +73,13 @@ func Parse(r io.Reader) (*Document, error) {
 	return ParseBytes(data)
 }
 
-// ParseBytes reads a GSDML document from data. A document with more than
-// 1 048 576 elements is refused with an error matching
+// ParseBytes reads a GSDML document from data. A document larger than
+// MaxDocumentSize, or with more than 1 048 576 elements, is refused with an error matching
 // profinet.ErrResourceExhausted before it is decoded.
 func ParseBytes(data []byte) (*Document, error) {
+	if len(data) > MaxDocumentSize {
+		return nil, fmt.Errorf("gsdml: %w: document larger than %d octets", profinet.ErrResourceExhausted, MaxDocumentSize)
+	}
 	return parseBytes(data, maxElements)
 }
 
@@ -386,6 +389,8 @@ type validator struct {
 	// conv describes the parameter records for the record rules, as
 	// SubmoduleParameters does; nil until the semantic rules run.
 	conv *conv
+	// sets are the values of the ValueItems for the record rules.
+	sets *valueSets
 	// schema: the schema of the document's version decides structure
 	// (CheckBytes), so the catalog's structural and unknown-content
 	// issues are not listed.
@@ -572,7 +577,7 @@ func parseUint(s string, bits int) (uint64, error) {
 	}
 	v, err := strconv.ParseUint(s, base, bits)
 	if err != nil {
-		return 0, fmt.Errorf("%q is not an unsigned %d-bit value", s, bits)
+		return 0, fmt.Errorf("%q is not an unsigned %d-bit value", clip(s), bits)
 	}
 	return v, nil
 }
@@ -590,12 +595,12 @@ func parseInt(s string, bits int) (int64, error) {
 		neg, digits = digits[0] == '-', digits[1:]
 	}
 	if digits == "" || digits[0] < '0' || digits[0] > '9' {
-		return 0, fmt.Errorf("%q is not a signed %d-bit value", s, bits)
+		return 0, fmt.Errorf("%q is not a signed %d-bit value", clip(s), bits)
 	}
 	m, err := parseUint(digits, 64)
 	limit := uint64(1) << (bits - 1) // the magnitude of the minimum
 	if err != nil || m > limit || (!neg && m == limit) {
-		return 0, fmt.Errorf("%q is not a signed %d-bit value", s, bits)
+		return 0, fmt.Errorf("%q is not a signed %d-bit value", clip(s), bits)
 	}
 	if neg {
 		return -int64(m-1) - 1, nil
@@ -667,14 +672,14 @@ func ParseValueList(s string, limit int) ([]uint32, error) {
 		}
 		a, err := strconv.ParseUint(lo, 10, 32)
 		if err != nil {
-			return nil, fmt.Errorf("gsdml: %w: value list %q", profinet.ErrMalformed, s)
+			return nil, fmt.Errorf("gsdml: %w: value list %q", profinet.ErrMalformed, clip(s))
 		}
 		b, err := strconv.ParseUint(hi, 10, 32)
 		if err != nil || b < a {
-			return nil, fmt.Errorf("gsdml: %w: value list %q", profinet.ErrMalformed, s)
+			return nil, fmt.Errorf("gsdml: %w: value list %q", profinet.ErrMalformed, clip(s))
 		}
 		if uint64(len(out))+b-a+1 > maxValues {
-			return nil, fmt.Errorf("gsdml: %w: value list %q has more than %d values", profinet.ErrResourceExhausted, s, limit)
+			return nil, fmt.Errorf("gsdml: %w: value list %q has more than %d values", profinet.ErrResourceExhausted, clip(s), limit)
 		}
 		for x := a; x <= b && x <= math.MaxUint32; x++ {
 			out = append(out, uint32(x))

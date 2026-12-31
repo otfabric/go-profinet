@@ -225,20 +225,20 @@ func TestResolveErrors(t *testing.T) {
 	}
 	// Another device type.
 	f.set(func(f *fakeDev) { f.identity.DeviceID = 0x0099 })
-	cd := add(DeviceConfig{})
+	cd := add(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	if err := waitErr(t, cd); !errors.Is(err, profinet.ErrInvalidConfig) {
 		t.Fatalf("err %v", err)
 	}
 	_ = cd.Close()
 	// No IP address.
 	f.set(func(f *fakeDev) { f.identity.DeviceID, f.identity.IP = 0x0042, dcp.IPSuite{} })
-	cd = add(DeviceConfig{})
+	cd = add(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	if err := waitErr(t, cd); !errors.Is(err, profinet.ErrInvalidState) {
 		t.Fatalf("err %v", err)
 	}
 	_ = cd.Close()
 	// Assigned by the controller.
-	cd = add(DeviceConfig{AssignIP: true, IP: suite(devIP), PermanentIP: true})
+	cd = add(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, AssignIP: true, IP: suite(devIP), PermanentIP: true})
 	waitState(t, cd, StateWaitAppReady, 5*time.Second)
 	if cd.IP() != suite(devIP) || cd.MAC() != f.mux.HardwareAddr() {
 		t.Fatalf("IP %s MAC %s", cd.IP(), cd.MAC())
@@ -252,7 +252,7 @@ func TestAssignIPRefused(t *testing.T) {
 	n.device("", func(cfg *device.Config) {
 		cfg.ApplyIP = func(dcp.IPSuite, bool) error { return errors.New("no") }
 	})
-	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), AssignIP: true, IP: suite(devIP), ReconnectMin: time.Hour})
+	cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), AssignIP: true, IP: suite(devIP), ReconnectMin: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -730,9 +730,9 @@ func TestStartupVariants(t *testing.T) {
 		dev  DeviceConfig
 		cls  pnio.RTClass
 	}{
-		{"advanced", nil, DeviceConfig{Advanced: true}, pnio.RTClass2},
-		{"RPC port", func(c *Config) { c.RPCPort = 34970 }, DeviceConfig{}, pnio.RTClass1},
-		{"reject DCP Set", nil, DeviceConfig{RejectDCPSet: true}, pnio.RTClass1},
+		{"advanced", nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, Advanced: true}, pnio.RTClass2},
+		{"RPC port", func(c *Config) { c.RPCPort = 34970 }, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold}, pnio.RTClass1},
+		{"reject DCP Set", nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, RejectDCPSet: true}, pnio.RTClass1},
 	}
 	for _, cs := range cases {
 		t.Run(cs.name, func(t *testing.T) {
@@ -917,7 +917,7 @@ func TestLostAR(t *testing.T) {
 func TestWaitStateAfterOnState(t *testing.T) {
 	var done atomic.Bool
 	entered := make(chan struct{})
-	d := &Device{c: &Controller{log: profinet.NopLogger(), met: profinet.NopMetrics{}}, met: profinet.NopMetrics{}, notes: guard.NewFuncQueue(0, nil), cfg: DeviceConfig{StationName: "dut",
+	d := &Device{c: &Controller{log: profinet.NopLogger(), met: profinet.NopMetrics{}}, met: profinet.NopMetrics{}, notes: guard.NewFuncQueue(0, nil), cfg: DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut",
 		OnState: func(_, to State, _ error) {
 			if to == StateResolving {
 				close(entered)

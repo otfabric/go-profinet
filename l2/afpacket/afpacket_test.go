@@ -26,7 +26,7 @@ func pair(t *testing.T) (*Port, *Port) {
 	t.Helper()
 	a, b := os.Getenv("PROFINET_L2_IFACE_A"), os.Getenv("PROFINET_L2_IFACE_B")
 	if a == "" || b == "" {
-		t.Skip("real Layer 2 test: set PROFINET_L2_IFACE_A and PROFINET_L2_IFACE_B (see scripts/l2-test.sh)")
+		skip(t, "real Layer 2 test: set PROFINET_L2_IFACE_A and PROFINET_L2_IFACE_B (see scripts/l2-test.sh)")
 	}
 	pa, err := Open(a, Options{})
 	if err != nil {
@@ -289,7 +289,7 @@ func TestLinkDown(t *testing.T) {
 func TestChecksumOffloadOnVeth(t *testing.T) {
 	tx, rx := os.Getenv("PROFINET_L2_CSUM_TX"), os.Getenv("PROFINET_L2_CSUM_RX")
 	if tx == "" || rx == "" {
-		t.Skip("real Layer 2 test: set PROFINET_L2_CSUM_TX and PROFINET_L2_CSUM_RX (see scripts/l2-test.sh)")
+		skip(t, "real Layer 2 test: set PROFINET_L2_CSUM_TX and PROFINET_L2_CSUM_RX (see scripts/l2-test.sh)")
 	}
 	p, err := Open(rx, Options{})
 	if err != nil {

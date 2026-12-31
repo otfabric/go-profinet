@@ -128,9 +128,16 @@ func TestRefusedPermanentSetNotStored(t *testing.T) {
 	if c := s.SetIP(suite("192.168.0.99"), true); c != dcp.BlockErrorSetNotPossible {
 		t.Fatalf("SetIP: %v", c)
 	}
+	// Nothing was stored before: the store is as empty again.
+	if b, err := st.Load(context.Background(), "unit"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("refused values stored: %s %v", b, err)
+	}
+	if c := s.SetName("kept", true); c != dcp.BlockErrorNone {
+		t.Fatalf("SetName: %v", c)
+	}
 	p := stored(t, st, "unit")
-	if len(p.DHCP) != 0 || p.IP != nil {
-		t.Fatalf("refused values stored: DHCP %v, IP %+v", p.DHCP, p.IP)
+	if len(p.DHCP) != 0 || p.IP != nil || p.Name == nil || *p.Name != "kept" {
+		t.Fatalf("stored: DHCP %v, IP %+v, name %v", p.DHCP, p.IP, p.Name)
 	}
 }
 

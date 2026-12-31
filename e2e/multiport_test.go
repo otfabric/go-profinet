@@ -168,10 +168,16 @@ func TestMultiportLine(t *testing.T) {
 		stB2, cb2, _ := peerOf(pb, 2)
 		return ca == "dev-b" && pa2 == "port-001" && cb == "dev-a" && pb1 == "port-002" && stB2 == uint16(pnio.LinkStateUp) && cb2 == ""
 	})
-	// B's peer check holds: no remote mismatch.
-	if d, err := cdB.ReadDiagnosis(context.Background()); err != nil || len(d) != 0 {
-		t.Fatalf("B's diagnosis %+v %v", d, err)
-	}
+	// B's peer check holds: no remote mismatch. The one from before the
+	// first LLDP frame disappears once the device evaluated the neighbor,
+	// which it already reports by then.
+	eventually(t, 5*time.Second, "B without a remote mismatch", func() bool {
+		d, err := cdB.ReadDiagnosis(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(d) == 0
+	})
 	rep, err := ctrl.CheckTopology(context.Background(), []controller.Link{
 		{A: controller.PortRef{Station: "dev-a", Port: "port-002"}, B: controller.PortRef{Station: "dev-b", Port: "port-001"}},
 	})

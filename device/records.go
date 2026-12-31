@@ -190,15 +190,8 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 	if sm.API != q.API {
 		return rwErr(pnio.RWInvalidArea)
 	}
-	// A submodule another IO controller owns is not this one's to write
-	// (a device access AR may write anything).
-	if a.typ != pnio.ARTypeIOSAR {
-		if o := d.ownerOf(q.Slot, q.Subslot); o != nil && !owns(o, a) {
-			return rwErr(pnio.RWAccessDenied)
-		}
-		if !srPrimary(a) {
-			return errNotPrimary
-		}
+	if err := d.mayWrite(a, q); err != nil {
+		return err
 	}
 	req := RecordRequest{AR: a.info(), API: q.API, Slot: q.Slot, Subslot: q.Subslot, Index: q.Index, Length: q.Length}
 	// Every record the device would write from here on, its own included,
@@ -211,6 +204,10 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 			return err
 		}
 		d.decided(r, a, pnio.Status{}, nil)
+		// The decision took its time.
+		if err := d.mayWrite(a, q); err != nil {
+			return err
+		}
 	}
 	switch q.Index {
 	case pnio.IndexIM1, pnio.IndexIM2, pnio.IndexIM3, pnio.IndexIM4:
@@ -250,18 +247,18 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 		}
 		// The I&M records are saved before they change; concurrent writes
 		// are serialized by the save.
-		return d.writeIM(ctx, set)
+		return d.writeIM(ctx, a, set)
 	case pnio.IndexIM0:
 		return rwErr(pnio.RWAccessDenied)
 	default:
 	}
-	if handled, err := d.writePDev(q, data); handled {
+	if handled, err := d.writePDev(a, q, data); handled {
 		return err
 	}
-	if handled, err := d.writeMRP(q, data); handled {
+	if handled, err := d.writeMRP(a, q, data); handled {
 		return err
 	}
-	if handled, err := d.writeSNMPRecord(ctx, q, data); handled {
+	if handled, err := d.writeSNMPRecord(ctx, a, q, data); handled {
 		return err
 	}
 	if !q.Index.IsSubmoduleRecordIndex() {
@@ -281,6 +278,39 @@ func (d *Device) writeRecordData(ctx context.Context, a *ar, q pnio.WriteReq, da
 		return d.storeRecord(ctx, a, q, data)
 	}
 	return d.handler.WriteRecord(ctx, req, data)
+}
+
+// errAREnded refuses a write whose AR ended before the write took effect.
+var errAREnded = fmt.Errorf("device: write: AR ended: %w", rwErr(pnio.RWStateConflict))
+
+// live refuses a write of an AR whose abort was admitted. Where a write
+// takes effect it is asked under the lock that guards the state the write
+// changes: whatever replaces that state after the AR's end (a reset, the
+// next AR's Connect) then comes after it.
+func (a *ar) live() error {
+	if a.ended.Load() {
+		return errAREnded
+	}
+	return nil
+}
+
+// mayWrite decides whether an AR may write a submodule's records now: it
+// has not ended, and no other IO controller owns the submodule (a device
+// access AR may write anything).
+func (d *Device) mayWrite(a *ar, q pnio.WriteReq) error {
+	if err := a.live(); err != nil {
+		return err
+	}
+	if a.typ == pnio.ARTypeIOSAR {
+		return nil
+	}
+	if o := d.ownerOf(q.Slot, q.Subslot); o != nil && !owns(o, a) {
+		return rwErr(pnio.RWAccessDenied)
+	}
+	if !srPrimary(a) {
+		return errNotPrimary
+	}
+	return nil
 }
 
 func (d *Device) im0Filter() []byte {

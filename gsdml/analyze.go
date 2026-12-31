@@ -193,9 +193,93 @@ func (r ModelReport) OmitsModules() bool {
 	return false
 }
 
+// maxAnalyzedOctets bounds what one AnalyzeModels keeps for its reports:
+// the parameter records of the modules it converts, each once, and of the
+// device access points, and their slot and subslot lists.
+const maxAnalyzedOctets = 4 * MaxModelRecordOctets
+
+// slotOctets is what a plugged slot of a report's model counts for.
+const slotOctets = 64
+
+// analysis is the state of one AnalyzeModels.
+type analysis struct {
+	c *conv
+	// held is what the reports keep so far, for maxAnalyzedOctets.
+	held int
+	// daps are the device access points converted so far, by the item, and
+	// first the item of each ID.
+	daps  map[*DeviceAccessPointItem]*convertedDAP
+	first map[string]*DeviceAccessPointItem
+	// seen are the modules counted in held, and refs the configurable
+	// submodules of each module's reference list.
+	seen map[*ModuleItem]error
+	refs map[*ModuleItem][]SubmoduleRef
+}
+
+// convertedDAP is what model returned for a device access point.
+type convertedDAP struct {
+	m           *model.Device
+	dapErr, err error
+}
+
+func newAnalysis(doc *Document) *analysis {
+	a := &analysis{c: newConv(doc), seen: map[*ModuleItem]error{}, refs: map[*ModuleItem][]SubmoduleRef{},
+		daps: map[*DeviceAccessPointItem]*convertedDAP{}, first: map[string]*DeviceAccessPointItem{}}
+	for i, d := range doc.ProfileBody.ApplicationProcess.DeviceAccessPointList.DeviceAccessPointItems {
+		if i == 0 {
+			a.first[""] = d
+		}
+		if a.first[d.ID] == nil {
+			a.first[d.ID] = d
+		}
+	}
+	return a
+}
+
+// recordHeld is what a record counts for beside its octets.
+const recordHeld = 64
+
+// heldBy returns what the records of the submodules count for.
+func heldBy(subs []model.Submodule) int { return recordOctets(subs) + recordHeld*recordCount(subs) }
+
+// hold counts what a report keeps. Beyond maxAnalyzedOctets it returns an
+// error, and so for everything that comes later.
+func (a *analysis) hold(octets int) error {
+	if a.held <= maxAnalyzedOctets {
+		a.held += octets
+	}
+	if a.held > maxAnalyzedOctets {
+		return fmt.Errorf("gsdml: %w: the models of all device access points together hold more than %d octets", profinet.ErrResourceExhausted, maxAnalyzedOctets)
+	}
+	return nil
+}
+
+// module converts a module on its own, once. Its error is the module's, or
+// that the reports are full.
+func (a *analysis) module(mi *ModuleItem) (*convertedModule, error) {
+	if err, ok := a.seen[mi]; ok {
+		return a.c.module(mi), err
+	}
+	if err := a.hold(0); err != nil {
+		return &convertedModule{}, err
+	}
+	m := a.c.module(mi)
+	err := m.err
+	if err == nil {
+		if err = a.hold(heldBy(m.mod.Submodules)); err != nil {
+			// The module goes: a model that needs it is refused as well.
+			*m = convertedModule{err: err}
+		} else {
+			err = m.subErr
+		}
+	}
+	a.seen[mi] = err
+	return m, err
+}
+
 // submoduleRefs lists the references of a UseableSubmodules list at path
 // (the path of its parent element).
-func submoduleRefs(us *UseableSubmodules, path string) []SubmoduleRef {
+func (a *analysis) submoduleRefs(us *UseableSubmodules, path string) []SubmoduleRef {
 	if us == nil {
 		return nil
 	}
@@ -204,6 +288,9 @@ func submoduleRefs(us *UseableSubmodules, path string) []SubmoduleRef {
 		sr := SubmoduleRef{Target: ref.SubmoduleItemTarget,
 			Path: path + "/UseableSubmodules/SubmoduleItemRef[" + pathID(ref.SubmoduleItemTarget) + "]"}
 		l, err := configuredSubslots(ref)
+		if herr := a.hold(4 * len(l)); err == nil && len(l) > 0 && herr != nil {
+			err = herr
+		}
 		sr.ConfiguredSubslots, sr.Required = l, len(l) > 0
 		if err == nil && sr.Required {
 			err = fmt.Errorf("gsdml: %w: configurable submodule %s configured in subslot %d is not converted", profinet.ErrUnsupported, clip(ref.SubmoduleItemTarget), l[0])
@@ -220,15 +307,37 @@ func submoduleRefs(us *UseableSubmodules, path string) []SubmoduleRef {
 	return out
 }
 
-// moduleResult is the conversion of one module, shared by the references
-// and device access points that name it.
-type moduleResult struct {
-	ident  uint32
-	err    error
-	octets int
-	// omittable: err is the module's need of a configurable submodule,
-	// which ToModel refuses only where the module is plugged.
-	omittable bool
+// model is ToModel for the device access point of an ID, and the error of
+// the DAP's own content. The item that ToModel takes for a repeated or an
+// empty ID is converted once.
+func (a *analysis) model(dapID string) (m *model.Device, dapErr, err error) {
+	dap := a.first[dapID]
+	if d := a.daps[dap]; d != nil {
+		return d.m, d.dapErr, d.err
+	}
+	m, dapErr, err = a.convert(dap)
+	a.daps[dap] = &convertedDAP{m, dapErr, err}
+	return m, dapErr, err
+}
+
+func (a *analysis) convert(dap *DeviceAccessPointItem) (m *model.Device, dapErr, err error) {
+	if err := a.hold(0); err != nil {
+		return nil, nil, err
+	}
+	if err := a.c.complete(); err != nil {
+		return nil, err, err
+	}
+	a.c.budget = MaxModelRecordOctets
+	if m, err = a.c.dapModel(dap); err != nil {
+		return nil, err, err
+	}
+	if m, err = a.c.addModules(m, dap); err != nil {
+		return nil, nil, err
+	}
+	if err := a.hold(heldBy(m.DAP.Submodules) + slotOctets*len(m.Slots)); err != nil {
+		return nil, nil, err
+	}
+	return m, nil, nil
 }
 
 // AnalyzeModels converts every device access point of a document with
@@ -247,9 +356,15 @@ type moduleResult struct {
 //
 // It is a diagnostic: ToModel stays the conversion to use. A report's
 // Outcome and Err are always ToModel's, and its Model is ToModel's, only
-// for a DAP that converts.
+// for a DAP that converts, with one exception: the reports of one call keep
+// at most 64 MiB of records (64 octets each beside their data) and slot
+// lists together. A module or a DAP
+// beyond that is not converted and has the outcome resource_exhausted,
+// though ToModel may convert it.
 //
-// A module several references name is converted once. It returns an
+// A module several references name is converted once, and the models share
+// it, as the reports share its ConfigurableSubmodules; the reports of a
+// repeated DAP ID have one Model. Copy what is to be changed. It returns an
 // error matching profinet.ErrMalformed for a nil document and for one
 // without device access points.
 func AnalyzeModels(doc *Document) ([]ModelReport, error) {
@@ -260,55 +375,42 @@ func AnalyzeModels(doc *Document) ([]ModelReport, error) {
 	}
 	ap := doc.ProfileBody.ApplicationProcess
 	const root = "ISO15745Profile/ProfileBody/ApplicationProcess"
-	modules := map[string]*ModuleItem{}
-	if ap.ModuleList != nil {
-		for _, mi := range ap.ModuleList.ModuleItems {
-			modules[collapseSpace(mi.ID)] = mi // the last of an ID, as in ToModel
-		}
-	}
-	c := newConv(doc)
-	results := map[string]*moduleResult{}
-	convert := func(mi *ModuleItem) *moduleResult {
-		k := collapseSpace(mi.ID)
-		if r := results[k]; r != nil {
-			return r
-		}
-		c.budget = MaxModelRecordOctets
-		mod, err := c.toModule(mi)
-		r := &moduleResult{err: err}
-		r.ident, _ = ParseUint32(mi.ModuleIdentNumber)
-		if err == nil {
-			r.octets = recordOctets(mod.Submodules)
-			r.err = moduleSubmodules(mi)
-			r.omittable = errors.Is(r.err, profinet.ErrUnsupported)
-		}
-		results[k] = r
-		return r
-	}
+	a := newAnalysis(doc)
 	var out []ModelReport
 	for _, dap := range ap.DeviceAccessPointList.DeviceAccessPointItems {
 		rep := ModelReport{DAP: dap.ID, Path: root + "/DeviceAccessPointList/DeviceAccessPointItem[" + pathID(dap.ID) + "]", Modules: []ModuleReport{}}
-		m, err := ToModel(doc, dap.ID)
-		rep.Outcome, rep.Err, rep.Error = outcomeOf(err), err, errText(err)
-		if err == nil {
-			rep.Model = m
+		// The modules first: what the reports have no room for is then
+		// refused before a model takes it.
+		if um := dap.UseableModules; um != nil {
+			for _, ref := range um.ModuleItemRefs {
+				if mi := a.c.moduleByID(ref.ModuleItemTarget); mi != nil {
+					_, _ = a.module(mi)
+				}
+			}
 		}
-		c.budget = MaxModelRecordOctets
-		_, _, rep.DAPErr = c.dapModel(dap.ID)
+		var err error
+		rep.Model, rep.DAPErr, err = a.model(dap.ID)
+		rep.Outcome, rep.Err, rep.Error = outcomeOf(err), err, errText(err)
 		rep.DAPError = errText(rep.DAPErr)
-		rep.ConfigurableSubmodules = submoduleRefs(dap.UseableSubmodules, rep.Path)
+		rep.ConfigurableSubmodules = a.submoduleRefs(dap.UseableSubmodules, rep.Path)
 		if um := dap.UseableModules; um != nil {
 			used := map[uint16]bool{}
 			for _, ref := range um.ModuleItemRefs {
 				mr := ModuleReport{Target: ref.ModuleItemTarget, Path: rep.Path + "/UseableModules/ModuleItemRef[" + pathID(ref.ModuleItemTarget) + "]"}
-				if mi := modules[collapseSpace(ref.ModuleItemTarget)]; mi == nil {
+				if mi := a.c.moduleByID(ref.ModuleItemTarget); mi == nil {
 					mr.ReferenceErr = malformed("ModuleItemRef %q: no such module", clip(ref.ModuleItemTarget))
 				} else {
 					mr.ModulePath = root + "/ModuleList/ModuleItem[" + pathID(mi.ID) + "]"
-					r := convert(mi)
-					mr.ModuleIdent, mr.ModuleErr, mr.RecordOctets = r.ident, r.err, r.octets
-					mr.ModuleOutcome, mr.ModuleError = outcomeOf(r.err), errText(r.err)
-					mr.ConfigurableSubmodules = submoduleRefs(mi.UseableSubmodules, mr.ModulePath)
+					cm, err := a.module(mi)
+					mr.ModuleIdent, _ = ParseUint32(mi.ModuleIdentNumber)
+					mr.ModuleErr, mr.RecordOctets = err, cm.octets
+					mr.ModuleOutcome, mr.ModuleError = outcomeOf(err), errText(err)
+					refs, ok := a.refs[mi]
+					if !ok {
+						refs = a.submoduleRefs(mi.UseableSubmodules, mr.ModulePath)
+						a.refs[mi] = refs
+					}
+					mr.ConfigurableSubmodules = refs
 				}
 				// The slots as ToModel plugs them: the first reference to
 				// a slot takes it.
@@ -323,9 +425,15 @@ func AnalyzeModels(doc *Document) ([]ModelReport, error) {
 					used[uint16(s)] = true
 					mr.ConfiguredSlots = append(mr.ConfiguredSlots, uint16(s))
 				}
+				if err := a.hold(2 * len(mr.ConfiguredSlots)); err != nil && mr.ReferenceErr == nil && len(mr.ConfiguredSlots) > 0 {
+					mr.ReferenceErr, mr.ConfiguredSlots = err, nil
+				}
 				mr.ReferenceOutcome, mr.ReferenceError = outcomeOf(mr.ReferenceErr), errText(mr.ReferenceErr)
-				if mi := modules[collapseSpace(ref.ModuleItemTarget)]; mi != nil && mr.ReferenceErr == nil {
-					mr.Omitted = convert(mi).omittable && len(mr.ConfiguredSlots) == 0
+				if mi := a.c.moduleByID(ref.ModuleItemTarget); mi != nil && mr.ReferenceErr == nil {
+					// The need of a configurable submodule: ToModel refuses
+					// it only where the module is plugged.
+					cm, err := a.module(mi)
+					mr.Omitted = cm.err == nil && errors.Is(err, profinet.ErrUnsupported) && len(mr.ConfiguredSlots) == 0
 				}
 				if mr.ReferenceErr != nil || mr.ModuleErr != nil && !mr.Omitted {
 					rep.Blocked = true

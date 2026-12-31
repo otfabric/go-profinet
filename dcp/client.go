@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -321,6 +322,12 @@ const defaultMaxIdentities = 4096
 // answers, Identify returns those it has at once, with an error matching
 // profinet.ErrResourceExhausted.
 func (c *Client) Identify(ctx context.Context, filter Filter, opts IdentifyOptions) ([]Identity, error) {
+	return c.identify(ctx, filter, opts, nil)
+}
+
+// identify is Identify; of the stations that answer it takes those accept
+// (nil: every one) reports true for.
+func (c *Client) identify(ctx context.Context, filter Filter, opts IdentifyOptions, accept func(Identity) bool) ([]Identity, error) {
 	if len(filter) == 0 {
 		filter = FilterAll()
 	}
@@ -343,14 +350,14 @@ func (c *Client) Identify(ctx context.Context, filter Filter, opts IdentifyOptio
 	}
 	t := time.NewTimer(wait)
 	defer t.Stop()
-	return c.collect(ctx, ch, t.C, opts.Max, defaultMaxIdentities)
+	return c.collect(ctx, ch, t.C, opts.Max, defaultMaxIdentities, accept)
 }
 
 // collect gathers the stations whose Identify responses arrive on ch
 // until timeout, the end of ctx or of the client, or limit stations
 // (limit > 0). With no limit it holds at most bound stations and ends
 // with profinet.ErrResourceExhausted when one more answers.
-func (c *Client) collect(ctx context.Context, ch <-chan response, timeout <-chan time.Time, limit, bound int) ([]Identity, error) {
+func (c *Client) collect(ctx context.Context, ch <-chan response, timeout <-chan time.Time, limit, bound int, accept func(Identity) bool) ([]Identity, error) {
 	var out []Identity
 	seen := map[ethernet.MAC]bool{}
 	for {
@@ -363,6 +370,10 @@ func (c *Client) collect(ctx context.Context, ch <-chan response, timeout <-chan
 			if err != nil {
 				c.malformed.Add(1)
 				logx.Log(ctx, c.log, logx.Debug, "dcp: identify response dropped", "source", r.src, "error", err)
+				continue
+			}
+			if accept != nil && !accept(id) {
+				logx.Log(ctx, c.log, logx.Debug, "dcp: identify response of another station dropped", "source", r.src, "station", id.NameOfStation)
 				continue
 			}
 			if limit <= 0 && len(out) >= bound {
@@ -391,7 +402,10 @@ func (c *Client) collect(ctx context.Context, ch <-chan response, timeout <-chan
 // zero), and the first answer when several devices claim the name (see
 // [Client.Identify] to detect duplicates).
 func (c *Client) IdentifyName(ctx context.Context, name string, wait time.Duration) (Identity, error) {
-	ids, err := c.Identify(ctx, FilterName(name), IdentifyOptions{Wait: wait, Max: 1})
+	// Only an answer with the name counts: a station that answers a filter
+	// that does not match it is not the one looked for.
+	ids, err := c.identify(ctx, FilterName(name), IdentifyOptions{Wait: wait, Max: 1},
+		func(id Identity) bool { return strings.EqualFold(id.NameOfStation, name) })
 	if err != nil {
 		return Identity{}, err
 	}
@@ -410,7 +424,8 @@ func (c *Client) transact(ctx context.Context, dst ethernet.MAC, f *Frame) (Fram
 	f.FrameID = FrameIDGetSet
 	f.Type = TypeRequest
 	for attempt := 0; attempt <= c.opts.Retries; attempt++ {
-		if err := c.send(ctx, dst, f); err != nil {
+		// A port without room for the frame lost it, as the wire may.
+		if err := c.send(ctx, dst, f); err != nil && !errors.Is(err, profinet.ErrTimeout) {
 			return Frame{}, fmt.Errorf("dcp: %s %s: %w", f.Service, dst, err)
 		}
 		t := time.NewTimer(c.opts.Timeout)

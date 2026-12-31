@@ -97,7 +97,7 @@ func session(t *testing.T, seed uint64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel()})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel()})
 	if err != nil {
 		t.Fatal(err)
 	}

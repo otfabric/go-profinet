@@ -34,7 +34,7 @@ func collectFrom(t *testing.T, c *Client, rs []response, limit, bound int) (ids 
 	timeout := make(chan time.Time)
 	res := make(chan result, 1)
 	go func() {
-		ids, err := c.collect(context.Background(), ch, timeout, limit, bound)
+		ids, err := c.collect(context.Background(), ch, timeout, limit, bound, nil)
 		res <- result{ids, err}
 	}()
 	for _, r := range rs {

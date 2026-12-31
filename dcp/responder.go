@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,7 +99,8 @@ type SetContextStation interface {
 // requesters nor closing one. Identify and Get are answered as before.
 type SetGuard interface {
 	// RejectSets reports whether Set requests are refused now. It is
-	// called on the responder's Set goroutine, once per Set request.
+	// called on the responder's Set goroutine, before every block of a Set
+	// request but Control/Signal.
 	RejectSets() bool
 }
 
@@ -431,11 +433,27 @@ func (r *Responder) run(ctx context.Context) {
 // after every Get or Set as p-net does.
 const transactionHold = 3 * time.Second
 
+// minBlockLen is the length of the shortest block of a response: header and
+// BlockInfo.
+const minBlockLen = 6
+
+// maxSetBlocks is the number of blocks of a Set whose answer fits a frame:
+// eight octets for each.
+const maxSetBlocks = MaxDataLen / 8
+
 // startSet hands a Set request to the Set goroutine, unless it falls in
 // another requester's open transaction or another Set runs: it is then
 // refused at once. A retransmission of the Set in progress (same source
 // and transaction ID) is ignored: the Set's answer answers it.
+//
+// A Set of more than maxSetBlocks blocks changes nothing: its answer could
+// not be sent.
 func (r *Responder) startSet(ctx context.Context, src ethernet.MAC, f *Frame) {
+	if len(f.Blocks) > maxSetBlocks {
+		r.ignored.Add(1)
+		r.log.Debugf("dcp: ignore Set of %d blocks from %s: at most %d can be answered", len(f.Blocks), src, maxSetBlocks)
+		return
+	}
 	r.txMu.Lock()
 	inTx := src != r.txSrc && time.Now().Before(r.txUntil)
 	holder := r.txSrc
@@ -647,14 +665,19 @@ func (r *Responder) handleGet(ctx context.Context, src ethernet.MAC, f *Frame) {
 	id := r.identity()
 	id.MAC = r.mux.HardwareAddr()
 	resp := &Frame{FrameID: FrameIDGetSet, Service: ServiceGet, Type: TypeResponseSuccess, Xid: f.Xid}
+	// The blocks are made once for all selectors, and an answer that no
+	// longer fits a frame is not made longer: reply refuses it.
+	all := append([]Block{{ID: IPMAC, HasInfo: true, Data: append([]byte(nil), id.MAC[:]...)}}, id.Blocks()...)
 	for _, b := range f.Blocks {
+		if len(resp.Blocks) > MaxDataLen/minBlockLen {
+			break
+		}
 		if b.ID == AllSelector {
-			resp.Blocks = append(resp.Blocks, Block{ID: IPMAC, HasInfo: true, Data: append([]byte(nil), id.MAC[:]...)})
-			resp.Blocks = append(resp.Blocks, id.Blocks()...)
+			resp.Blocks = append(resp.Blocks, all...)
 			continue
 		}
-		if blk, ok := id.Block(b.ID); ok {
-			resp.Blocks = append(resp.Blocks, blk)
+		if i := slices.IndexFunc(all, func(a Block) bool { return a.ID == b.ID }); i >= 0 {
+			resp.Blocks = append(resp.Blocks, all[i])
 			continue
 		}
 		code := BlockErrorSuboptionUnsupport
@@ -693,12 +716,17 @@ func (r *Responder) handleSet(ctx context.Context, slot *setSlot, src ethernet.M
 			st, failed = r.station, true
 		}
 	}
-	rejecting := failed
-	if g, guarded := st.(SetGuard); guarded && !failed {
-		// RejectSets is the station's: within the deadline too. One that
-		// fails or does not answer in time rejects.
-		rej, err := guardedCall(ctx, r, slot, g.RejectSets)
-		rejecting = rej || err != nil
+	guard, guarded := st.(SetGuard)
+	// rejecting asks the station before every block: a Connect may forbid
+	// Sets while an earlier block is decided or carried out. RejectSets is
+	// the station's: within the deadline too. One that fails or does not
+	// answer in time rejects.
+	rejecting := func(b BlockID) bool {
+		if !guarded || b == CtrlSignal {
+			return false
+		}
+		rej, err := guardedCall(ctx, r, slot, guard.RejectSets)
+		return rej || err != nil
 	}
 	timedOut := false
 	for _, b := range f.Blocks {
@@ -712,7 +740,9 @@ func (r *Responder) handleSet(ctx context.Context, slot *setSlot, src ethernet.M
 			outcome, code = AuditReadOnly, BlockErrorSetNotPossible
 		case failed:
 			outcome, code = AuditRefused, BlockErrorSetNotPossible
-		case rejecting && b.ID != CtrlSignal:
+		case rejecting(b.ID):
+			// The deadline may have ended the question.
+			late = r.expired(ctx)
 			outcome, code = AuditRejectedByAR, BlockErrorSetNotPossible
 		default:
 			code, late = r.authorize(ctx, slot, src, b)

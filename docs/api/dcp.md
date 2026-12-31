@@ -947,7 +947,7 @@ type Identity struct {
 }
 ```
 
-Identity is what a device reports about itself in an Identify or Get response: the content of its blocks in typed form.
+Identity is what a device reports about itself in an Identify or Get response: the content of its blocks in typed form. The texts are what the peer sent, control characters included: quote them before printing.
 
 #### func ParseIdentity
 
@@ -1441,7 +1441,8 @@ Is makes a SetError match profinet.ErrRejected, and profinet.ErrUnsupported for 
 ```go
 type SetGuard interface {
 	// RejectSets reports whether Set requests are refused now. It is
-	// called on the responder's Set goroutine, once per Set request.
+	// called on the responder's Set goroutine, before every block of a Set
+	// request but Control/Signal.
 	RejectSets() bool
 }
 ```

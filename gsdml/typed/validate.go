@@ -5,7 +5,6 @@ package typed
 import (
 	"errors"
 	"fmt"
-	"math/big"
 	"sort"
 	"strconv"
 	"strings"
@@ -697,8 +696,8 @@ func (v *validator) canonical(si int32, raw string) string {
 	s := normalizeWS(raw, t.ws)
 	switch {
 	case t.builtin.numeric():
-		if r, ok := new(big.Rat).SetString(trimPlus(s)); ok {
-			return "d" + r.RatString()
+		if d, ok := parseDecimal(s); ok {
+			return "d" + d.String()
 		}
 	case t.builtin.floating():
 		if f, err := parseXSDFloat(s); err == nil {
@@ -729,6 +728,10 @@ func (v *validator) identity(n *Node, e *elemSpec) {
 		c := &sc.idcs[ci]
 		targets := selectNodes(n, c.selector)
 		tuples := map[string]bool{}
+		var keys []keyTable
+		if c.kind == idcKeyref && len(targets) > 0 {
+			keys = v.keyTables(c.refer, info)
+		}
 		for _, t := range targets {
 			if v.info[t] == nil {
 				// not assessed: it follows content that did not match,
@@ -768,7 +771,7 @@ func (v *validator) identity(n *Node, e *elemSpec) {
 				}
 				tuples[key] = true
 			case idcKeyref:
-				if !v.inKeyTable(c.refer, info, key) {
+				if !inKeyTables(keys, key) {
 					v.add(t, "keyref %s: no %s with value %s", c.name, sc.idcs[c.refer].name, display(parts))
 				}
 			}
@@ -791,11 +794,35 @@ func kindName(k uint8) string {
 	return [...]string{"key", "unique", "keyref"}[k]
 }
 
-// inKeyTable looks a keyref's tuple up in the tables of the referenced
-// key on the keyref's element and its descendants.
-func (v *validator) inKeyTable(refer int32, at *nodeInfo, key string) bool {
-	for _, t := range v.tables[refer] {
-		if t.pre >= at.pre && t.pre < at.end && t.tuple[key] {
+// maxKeyTables is the number of tables a keyref looks its tuples up in one
+// by one; more are joined first.
+const maxKeyTables = 8
+
+// keyTables returns the tables of a referenced key on the keyref's element
+// and its descendants. An element's constraints are assessed after those
+// of its descendants, so these are the newest tables.
+func (v *validator) keyTables(refer int32, at *nodeInfo) []keyTable {
+	all := v.tables[refer]
+	first := len(all)
+	for first > 0 && all[first-1].pre >= at.pre {
+		first--
+	}
+	own := all[first:]
+	if len(own) <= maxKeyTables {
+		return own
+	}
+	joined := map[string]bool{}
+	for _, t := range own {
+		for k := range t.tuple {
+			joined[k] = true
+		}
+	}
+	return []keyTable{{tuple: joined}}
+}
+
+func inKeyTables(tables []keyTable, key string) bool {
+	for _, t := range tables {
+		if t.tuple[key] {
 			return true
 		}
 	}

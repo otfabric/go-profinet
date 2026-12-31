@@ -199,6 +199,11 @@ func (s *side) open(t *testing.T, cfg EndpointConfig) *Endpoint {
 
 // pair opens the endpoints of one priority on two sides: refs 1 (a) and
 // 2 (b).
+// stallRetries is for a test whose PDU has to be acknowledged in the end: a
+// loaded machine may keep the peer from running for longer than a few
+// short timeouts. Few retries are for a test in which they run out.
+const stallRetries = 100
+
 func pair(t *testing.T, timeout time.Duration, retries int) (*side, *side, *Endpoint, *Endpoint) {
 	t.Helper()
 	n := vnet.New(9)
@@ -243,7 +248,7 @@ func TestSendAndAck(t *testing.T) {
 }
 
 func TestDuplicateReAck(t *testing.T) {
-	_, b, ea, eb := pair(t, 50*time.Millisecond, 3)
+	_, b, ea, eb := pair(t, 50*time.Millisecond, stallRetries)
 	var dropped atomic.Int32
 	// The first ACK of b is lost: a retransmits, b sees a duplicate and
 	// acknowledges it again without delivering it twice.
@@ -559,8 +564,8 @@ func TestManagerRefsAndRouting(t *testing.T) {
 	if r := m.AllocRef(); r != 4 {
 		t.Fatalf("after wrap: ref %d", r)
 	}
-	// Routing: unknown reference, wrong priority, wrong source MAC, and
-	// garbage.
+	// Routing: unknown reference, wrong priority, wrong source MAC, wrong
+	// source reference, and garbage.
 	ctx := context.Background()
 	send := func(from *side, p PDU) {
 		t.Helper()
@@ -573,9 +578,12 @@ func TestManagerRefsAndRouting(t *testing.T) {
 	ack.Dst, ack.FrameID = 3, pnio.FrameIDAlarmLow // 3 is high priority only
 	send(b, ack)
 	c := newSide(t, n, 3)
-	ack.Dst = 2
+	ack.Dst, ack.Src = 2, 1
 	send(c, ack)
-	waitFor(t, "unknown", func() bool { return m.Unknown() == 3 })
+	ack.Src = 5 // another endpoint of b's station
+	send(b, ack)
+	ack.Src = 1
+	waitFor(t, "unknown", func() bool { return m.Unknown() == 4 })
 	raw := PDU{FrameID: pnio.FrameIDAlarmLow, Type: PDUAck}
 	frame := raw.AppendEthernet(nil, a.mac, b.mac)
 	frame[18+6] = 0x51 // RTA version 5
@@ -594,7 +602,7 @@ func TestManagerRefsAndRouting(t *testing.T) {
 		}
 	}
 	waitFor(t, "unclaimed", func() bool { return a.mux.Stats().Unclaimed >= 3 })
-	if m.Malformed() != 1 || m.Unknown() != 3 {
+	if m.Malformed() != 1 || m.Unknown() != 4 {
 		t.Fatalf("malformed %d unknown %d", m.Malformed(), m.Unknown())
 	}
 	// The right source reaches the endpoint.
@@ -683,7 +691,7 @@ func TestSlowApplication(t *testing.T) {
 	a, b := newSide(t, n, 0xA), newSide(t, n, 0xB)
 	release := make(chan struct{})
 	var got atomic.Int32
-	ea := a.open(t, EndpointConfig{LocalRef: 1, RemoteRef: 2, RemoteMAC: b.mac, Timeout: 20 * time.Millisecond, Retries: 15})
+	ea := a.open(t, EndpointConfig{LocalRef: 1, RemoteRef: 2, RemoteMAC: b.mac, Timeout: 20 * time.Millisecond, Retries: stallRetries})
 	eb := b.open(t, EndpointConfig{LocalRef: 2, RemoteRef: 1, RemoteMAC: a.mac, OnData: func([]byte) {
 		<-release
 		got.Add(1)

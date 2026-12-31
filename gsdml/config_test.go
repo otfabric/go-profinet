@@ -571,7 +571,7 @@ func TestPlanConfigurableSubslot(t *testing.T) {
 	moved := func(subslot uint16) *model.Device {
 		c := *m
 		c.Slots = slices.Clone(m.Slots)
-		c.Slots[0].Module = cloneModule(m.Slots[0].Module)
+		c.Slots[0].Module = newCopies().module(m.Slots[0].Module)
 		c.Slots[0].Module.Submodules[1].Subslot = subslot
 		return &c
 	}
@@ -580,7 +580,7 @@ func TestPlanConfigurableSubslot(t *testing.T) {
 	// SM_CHO is allowed in 4, but 4 is not among the PhysicalSubslots.
 	mm := *m
 	mm.Slots = slices.Clone(m.Slots)
-	mm.Slots[0].Module = cloneModule(m.Slots[0].Module)
+	mm.Slots[0].Module = newCopies().module(m.Slots[0].Module)
 	mm.Slots[0].Module.Submodules[2].Subslot = 4
 	_, err = PlanParameters(doc, &mm, PlanOptions{DAP: "DAP_1P", Defaults: true})
 	isErr(t, err, profinet.ErrInvalidConfig, "PhysicalSubslots")

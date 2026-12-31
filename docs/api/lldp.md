@@ -87,6 +87,9 @@ Organizationally unique identifiers.
 ```go
 type Agent struct {
 
+	// frames counts the frames taken. The neighbors are ordered by it and
+	// not by the clock, which may stand still between two frames.
+
 	// lastIndex is the Index of the newest neighbor.
 
 	// silent stops the transmission (SetTransmit).
@@ -117,7 +120,7 @@ NewAgent starts an agent on mux.
 func (a *Agent) Alias() string
 ```
 
-Alias returns the AliasName derived from the first neighbor, or "" when there is none.
+Alias returns the AliasName derived from the neighbor heard from most recently (Latest), or "" when there is none. A link has one peer: after another device was plugged in, the one before it, whose lifetime has not ended, does not count any more. Behind a switch that forwards LLDP the neighbors take turns, and so does the alias. The choice is this package's own.
 
 #### func (Agent) Clear
 
@@ -244,7 +247,8 @@ type AgentOptions struct {
 	// LocalTimeout bounds the wait for Local; zero means
 	// DefaultLocalTimeout.
 	LocalTimeout time.Duration
-	// MaxNeighbors bounds the table; zero means 16.
+	// MaxNeighbors bounds the table; zero means 16. In a full table a new
+	// neighbor takes the place of the one heard from longest ago.
 	MaxNeighbors int
 	// OnChange is called after the neighbor table changed: a frame
 	// arrived (new or refreshed information), a neighbor expired or left

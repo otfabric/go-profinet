@@ -444,6 +444,8 @@ type Server struct {
 
 	// the last value of serverActivity.touched
 
+	// replies holds a token for each reply of the reader being sent.
+
 	// x runs the handlers, so that Close waits for them within its bound
 	// and not for the one it is called from.
 
@@ -512,8 +514,9 @@ type ServerOptions struct {
 	// DefaultMaxMessage.
 	MaxMessage int
 	// MaxActivities bounds the activities the server keeps state for.
-	// Zero means 64. A new activity beyond it is rejected with
-	// StatusServerTooBusy once no idle activity can be evicted.
+	// Zero means 64. A new activity beyond it takes the place of an idle
+	// one, of the address that has most of them; when none is idle it is
+	// rejected with StatusServerTooBusy.
 	MaxActivities int
 	// Workers bounds the handlers running at the same time; further
 	// complete requests wait for a worker (and are answered WORKING to a

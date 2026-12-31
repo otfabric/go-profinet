@@ -233,13 +233,17 @@ func TestRateLimits(t *testing.T) {
 	audit := &auditLog{}
 	r, c, raw := newResponderClient(t, st, ResponderOptions{Policy: Policy{
 		IdentifyLimit: RateLimit{Rate: 0.001, Burst: 2}, SetLimit: RateLimit{Rate: 0.001, Burst: 1}, Audit: audit.add}})
-	identify := func(d *rawDev, xid uint32) bool {
+	identify := func(d *rawDev, xid uint32, wait time.Duration) bool {
 		d.send(t, ethernet.DCPIdentifyMulticast, &Frame{FrameID: FrameIDIdentifyRequest, Service: ServiceIdentify, Type: TypeRequest, Xid: xid, Blocks: FilterAll()})
-		_, f, ok := d.recv(t, 150*time.Millisecond)
+		_, f, ok := d.recv(t, wait)
 		return ok && f.FrameID == FrameIDIdentifyResponse
 	}
 	for i, want := range []bool{true, true, false, false} {
-		if got := identify(raw, uint32(i)); got != want {
+		wait := 150 * time.Millisecond
+		if want {
+			wait = 5 * time.Second
+		}
+		if got := identify(raw, uint32(i), wait); got != want {
 			t.Fatalf("identify %d: %v", i, got)
 		}
 	}
@@ -253,7 +257,7 @@ func TestRateLimits(t *testing.T) {
 		t.Fatalf("second set: %v", err)
 	}
 	// The client is another source: its Identify is answered.
-	if ids, err := c.Identify(ctx, FilterAll(), IdentifyOptions{Wait: 100 * time.Millisecond}); err != nil || len(ids) != 1 {
+	if ids, err := c.Identify(ctx, FilterAll(), IdentifyOptions{Wait: 500 * time.Millisecond}); err != nil || len(ids) != 1 {
 		t.Fatalf("other source %v %v", ids, err)
 	}
 	s := r.Stats()

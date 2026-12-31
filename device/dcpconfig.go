@@ -4,6 +4,7 @@ package device
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/dcp"
@@ -25,6 +26,19 @@ func validateDHCP(opts []dcp.DHCPParameter) error {
 	return nil
 }
 
+// fitsIdentify reports whether the identity fits an Identify response,
+// under the longest station name it may be given.
+func fitsIdentify(id dcp.Identity) bool {
+	id.NameOfStation = strings.Repeat("n", maxStationName)
+	// The answer to a Get of everything has the MAC address as well.
+	f := dcp.Frame{Blocks: append(id.Blocks(), dcp.Block{ID: dcp.IPMAC, HasInfo: true, Data: make([]byte, 6)})}
+	_, err := f.AppendTo(nil)
+	return err == nil
+}
+
+// maxStationName is the longest name of station, in octets.
+const maxStationName = 240
+
 // cloneDHCP copies DHCP options, data included.
 func cloneDHCP(opts []dcp.DHCPParameter) []dcp.DHCPParameter {
 	if len(opts) == 0 {
@@ -44,19 +58,37 @@ func (s station) SetDHCP(p dcp.DHCPParameter, permanent bool) dcp.BlockError {
 	if d.cfg.SetDHCP == nil {
 		return dcp.BlockErrorOptionUnsupported
 	}
-	var prev []dcp.DHCPParameter
-	if permanent {
-		if err := d.persist(func(st *persisted) { prev = cloneDHCP(st.DHCP); st.DHCP = setDHCP(st.DHCP, p) }); err != nil {
-			return dcp.BlockErrorResource
-		}
+	release, ok := d.holdSet(nil)
+	if !ok {
+		return dcp.BlockErrorSetNotPossible
 	}
-	if code := d.cfg.SetDHCP(p, permanent); code != dcp.BlockErrorNone {
+	defer release()
+	id := s.Identity()
+	id.DHCP = setDHCP(id.DHCP, p)
+	if !fitsIdentify(id) {
+		return dcp.BlockErrorResource
+	}
+	decide := func() dcp.BlockError { return d.cfg.SetDHCP(p, permanent) }
+	var code dcp.BlockError
+	if permanent {
 		// A refused Set leaves the stored options as they were.
-		if permanent {
-			if err := d.persist(func(st *persisted) { st.DHCP = prev }); err != nil {
-				d.log.Warnf("device: restore stored DHCP options: %v", err)
+		code = d.persistSet(func(st *persisted) error {
+			st.DHCP = setDHCP(st.DHCP, p)
+			// What the device starts with has to fit too: an option set for
+			// now only may be smaller than the stored one it hides.
+			id.DHCP = cloneDHCP(d.cfg.DHCP)
+			for _, o := range st.DHCP {
+				id.DHCP = setDHCP(id.DHCP, o)
 			}
-		}
+			if !fitsIdentify(id) {
+				return errSetRefused
+			}
+			return nil
+		}, decide)
+	} else {
+		code = decide()
+	}
+	if code != dcp.BlockErrorNone {
 		return code
 	}
 	d.mu.Lock()

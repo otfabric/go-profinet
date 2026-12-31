@@ -76,8 +76,11 @@ func TestAlarmAbortedAwaitingAck(t *testing.T) {
 func TestSetPortMismatchLockFails(t *testing.T) {
 	n := newNet(t)
 	d, _ := n.device(nil)
-	d.diagSem <- struct{}{}
-	defer func() { <-d.diagSem }()
+	_, unlock, err := d.lockDiag(context.Background(), key{0, model.SubslotPort1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	d.mu.Lock()

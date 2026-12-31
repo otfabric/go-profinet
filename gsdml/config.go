@@ -81,12 +81,53 @@ func (o *SubmoduleOption) Allows(subslot uint16) bool {
 	return inList(o.allowed, uint32(subslot))
 }
 
-// clone is a copy of o that shares nothing a caller could change.
-func (o *SubmoduleOption) clone() SubmoduleOption {
-	c := *o
-	c.Submodule = cloneSubmodule(o.Submodule)
-	c.Defaults = slices.Clone(o.Defaults)
-	return c
+// copies makes the submodules and modules of one result of a
+// Configuration: they share nothing with the configuration, and share the
+// records of a submodule the result has several times among themselves, as
+// the slots of ToModel's model do. So the size of a result does not grow
+// with the number of references to a record.
+type copies struct {
+	records map[*model.Record][]model.Record
+	// options, builtin and resolved are, for each owner, its options, a
+	// module's virtual submodules, and a module's submodules with nothing
+	// chosen: the references to one module share them.
+	options  map[*owner][]SubmoduleOption
+	builtin  map[*owner][]model.Submodule
+	resolved map[*owner][]model.Submodule
+	// failed are the owners that do not resolve with nothing chosen, in
+	// the catalog.
+	failed map[*owner]error
+}
+
+func newCopies() *copies {
+	return &copies{records: map[*model.Record][]model.Record{}, options: map[*owner][]SubmoduleOption{},
+		builtin: map[*owner][]model.Submodule{}, resolved: map[*owner][]model.Submodule{}, failed: map[*owner]error{}}
+}
+
+func (c *copies) submodule(s model.Submodule) model.Submodule {
+	if len(s.Records) == 0 {
+		return s
+	}
+	k := &s.Records[0]
+	recs, ok := c.records[k]
+	if !ok {
+		recs = slices.Clone(s.Records)
+		for i := range recs {
+			recs[i].Default = slices.Clone(recs[i].Default)
+		}
+		c.records[k] = recs
+	}
+	s.Records = recs
+	return s
+}
+
+func (c *copies) module(m model.Module) model.Module {
+	subs := make([]model.Submodule, len(m.Submodules))
+	for i := range m.Submodules {
+		subs[i] = c.submodule(m.Submodules[i])
+	}
+	m.Submodules = subs
+	return m
 }
 
 // ModuleOption is a module a device access point can use: a ModuleItemRef
@@ -143,7 +184,7 @@ type moduleOpt struct {
 	opt   ModuleOption
 	owner *owner
 	// fixedSlots are the slots the reference fixes the module in.
-	fixedSlots []uint32
+	fixedSlots []listRange
 }
 
 // instance is a module plugged in a slot, with the choices made for its
@@ -190,7 +231,11 @@ type Configuration struct {
 // needs it, fails.
 func NewConfiguration(doc *Document, dapID string) (*Configuration, error) {
 	c := newConv(doc)
-	base, dap, err := c.dapBase(dapID)
+	dap, err := c.dapItem(dapID)
+	if err != nil {
+		return nil, err
+	}
+	base, err := c.dapBase(dap)
 	if err != nil {
 		return nil, err
 	}
@@ -203,26 +248,22 @@ func NewConfiguration(doc *Document, dapID string) (*Configuration, error) {
 	if dap.UseableModules != nil {
 		refs = dap.UseableModules.ModuleItemRefs
 	}
-	modules := map[string]*ModuleItem{}
-	if ap.ModuleList != nil {
-		for _, mi := range ap.ModuleList.ModuleItems {
-			modules[collapseSpace(mi.ID)] = mi
-		}
-	}
-	converted := map[string]model.Module{}
+	charged := map[*ModuleItem]bool{}
 	items := make([]*ModuleItem, len(refs))
 	for i, r := range refs {
-		mi := modules[collapseSpace(r.ModuleItemTarget)]
+		mi := c.moduleByID(r.ModuleItemTarget)
 		if mi == nil {
-			return nil, malformed("ModuleItemRef %q: no such module", r.ModuleItemTarget)
+			return nil, malformed("ModuleItemRef %q: no such module", clip(r.ModuleItemTarget))
 		}
 		items[i] = mi
-		if _, ok := converted[r.ModuleItemTarget]; !ok {
-			mod, err := c.toModule(mi)
-			if err != nil {
-				return nil, err
-			}
-			converted[r.ModuleItemTarget] = mod
+		if charged[mi] {
+			continue
+		}
+		charged[mi] = true
+		if m := c.module(mi); m.err != nil {
+			return nil, m.err
+		} else if err := c.charge(m); err != nil {
+			return nil, err
 		}
 	}
 	subs := submoduleItems(ap)
@@ -239,7 +280,7 @@ func NewConfiguration(doc *Document, dapID string) (*Configuration, error) {
 		mi := items[i]
 		ow := owners[mi]
 		if ow == nil {
-			if ow, err = c.newOwner("module "+clip(mi.ID), false, mi.UseableSubmodules, mi.PhysicalSubslots, emptyIn(mi.empty, "PhysicalSubslots"), converted[r.ModuleItemTarget].Submodules, subs, cache); err != nil {
+			if ow, err = c.newOwner("module "+clip(mi.ID), false, mi.UseableSubmodules, mi.PhysicalSubslots, emptyIn(mi.empty, "PhysicalSubslots"), c.module(mi).mod.Submodules, subs, cache); err != nil {
 				return nil, err
 			}
 			owners[mi] = ow
@@ -248,11 +289,11 @@ func NewConfiguration(doc *Document, dapID string) (*Configuration, error) {
 		if err != nil {
 			return nil, err
 		}
-		mo := &moduleOpt{owner: ow, opt: ModuleOption{ID: r.ModuleItemTarget, Module: converted[r.ModuleItemTarget],
+		mo := &moduleOpt{owner: ow, opt: ModuleOption{ID: r.ModuleItemTarget, Module: c.module(mi).mod,
 			AllowedInSlots: r.AllowedInSlots, UsedInSlots: r.UsedInSlots, FixedInSlots: r.FixedInSlots, PhysicalSubslots: mi.PhysicalSubslots, Err: ow.err, Error: errText(ow.err)}}
 		if r.FixedInSlots != "" {
 			// configuredSlots parsed it.
-			mo.fixedSlots, _ = ParseValueList(r.FixedInSlots, 4096)
+			mo.fixedSlots, _ = parseRanges(r.FixedInSlots)
 		}
 		cfg.modules = append(cfg.modules, mo)
 		// The slots as ToModel plugs them: the first reference to a slot
@@ -345,6 +386,7 @@ func (c *conv) newOwner(name string, dap bool, us *UseableSubmodules, physical s
 	if len(us.SubmoduleItemRefs) > maxModuleSubmodules {
 		return nil, malformed("%s has %d configurable submodules, more than the %d a C_SDU carries", name, len(us.SubmoduleItemRefs), maxModuleSubmodules)
 	}
+	n := 0
 	for _, ref := range us.SubmoduleItemRefs {
 		// The checks of ToModel: no empty attribute, ValueLists.
 		if _, err := configuredSubslots(ref); err != nil {
@@ -358,7 +400,7 @@ func (c *conv) newOwner(name string, dap bool, us *UseableSubmodules, physical s
 		if err != nil {
 			return nil, fmt.Errorf("gsdml: %s: %w", name, err)
 		}
-		o := c.convertItem(ref.SubmoduleItemTarget, subs, cache).clone()
+		o := *c.convertItem(ref.SubmoduleItemTarget, subs, cache)
 		o.AllowedInSubslots, o.UsedInSubslots, o.FixedInSubslots = ref.AllowedInSubslots, ref.UsedInSubslots, ref.FixedInSubslots
 		switch {
 		case o.Err != nil:
@@ -372,21 +414,20 @@ func (c *conv) newOwner(name string, dap bool, us *UseableSubmodules, physical s
 			// configuredSubslots parsed it as a ValueList.
 			o.allowed, _ = parseRanges(ref.AllowedInSubslots)
 		} else {
-			for _, s := range append(slices.Clone(fixed), usedIn...) {
-				o.allowed = append(o.allowed, listRange{uint32(s), uint32(s)})
-			}
+			// subslotList parsed both.
+			o.allowed, _ = parseRanges(ref.FixedInSubslots + " " + ref.UsedInSubslots)
 		}
 		o.Defaults, o.Fixed = fixed, len(fixed) > 0
 		if !o.Fixed {
 			o.Defaults = usedIn
 		}
+		n += len(o.Defaults)
+		if c.placements += len(o.Defaults); c.placements > maxPlacements {
+			return nil, fmt.Errorf("gsdml: %w: more than %d default subslots of configurable submodules", profinet.ErrResourceExhausted, maxPlacements)
+		}
 		k := collapseSpace(ref.SubmoduleItemTarget)
 		ow.byID[k] = append(ow.byID[k], &o)
 		ow.opts = append(ow.opts, &o)
-	}
-	n := 0
-	for _, o := range ow.opts {
-		n += len(o.Defaults)
 	}
 	if n > maxDefaultPlacements {
 		ow.err = fmt.Errorf("gsdml: %w: %s: %d default subslots of configurable submodules, more than %d", profinet.ErrResourceExhausted, name, n, maxDefaultPlacements)
@@ -401,6 +442,11 @@ func (c *conv) newOwner(name string, dap bool, us *UseableSubmodules, physical s
 // that NewConfiguration places: the number of subslot numbers. Beyond it
 // the owner cannot be resolved (ErrResourceExhausted).
 const maxDefaultPlacements = 1 << 16
+
+// maxPlacements bounds the default subslots of the configurable submodules
+// of the DAP and of all modules it can use. NewConfiguration keeps them, so
+// it refuses a document beyond it (ErrResourceExhausted).
+const maxPlacements = 1 << 18
 
 // place computes the default placements: every fixed subslot, then the
 // used ones. A subslot two references fix, a default subslot of a virtual
@@ -463,11 +509,14 @@ func subslotList(list, target, attr string) ([]uint16, error) {
 		return nil, fmt.Errorf("gsdml: submodule %s %s: %w", clip(target), attr, err)
 	}
 	out := make([]uint16, 0, len(l))
+	var seen slotSet
+	seen.reset()
 	for _, v := range l {
 		if v == 0 || v > 0xFFFF {
 			return nil, malformed("submodule %s %s: %d is no subslot number (1 to 65535)", clip(target), attr, v)
 		}
-		if !slices.Contains(out, uint16(v)) {
+		if !seen.has(uint16(v)) {
+			seen.add(uint64(v), uint64(v))
 			out = append(out, uint16(v))
 		}
 	}
@@ -476,24 +525,39 @@ func subslotList(list, target, attr string) ([]uint16, error) {
 
 // DAP returns the configurable submodules of the device access point, in
 // file order.
-func (c *Configuration) DAP() []SubmoduleOption { return c.dapOpts.options() }
+func (c *Configuration) DAP() []SubmoduleOption { return newCopies().optionsOf(c.dapOpts) }
 
-func (ow *owner) options() []SubmoduleOption {
-	out := make([]SubmoduleOption, 0, len(ow.opts))
-	for _, o := range ow.opts {
-		out = append(out, o.clone())
+func (c *copies) optionsOf(ow *owner) []SubmoduleOption {
+	out, ok := c.options[ow]
+	if !ok {
+		out = make([]SubmoduleOption, 0, len(ow.opts))
+		for _, o := range ow.opts {
+			v := *o
+			v.Submodule = c.submodule(o.Submodule)
+			v.Defaults = slices.Clone(o.Defaults)
+			out = append(out, v)
+		}
+		c.options[ow] = out
 	}
 	return out
 }
 
 // Modules returns the modules the device access point can use, one per
-// ModuleItemRef, in file order.
+// ModuleItemRef, in file order. References to one module share its
+// submodules and options; the caller may change the result, not the
+// configuration with it.
 func (c *Configuration) Modules() []ModuleOption {
+	cp := newCopies()
 	out := make([]ModuleOption, 0, len(c.modules))
 	for _, mo := range c.modules {
 		o := mo.opt
-		o.Module = cloneModule(mo.opt.Module)
-		o.Submodules = mo.owner.options()
+		subs, ok := cp.builtin[mo.owner]
+		if !ok {
+			subs = cp.module(mo.opt.Module).Submodules
+			cp.builtin[mo.owner] = subs
+		}
+		o.Module.Submodules = subs
+		o.Submodules = cp.optionsOf(mo.owner)
 		out = append(out, o)
 	}
 	return out
@@ -647,7 +711,7 @@ func (c *Configuration) plug(slot uint16, mo *moduleOpt) error {
 // of a slot it is fixed in.
 func (c *Configuration) notFixed(slot uint16, next *moduleOpt) error {
 	in := c.slots[slot]
-	if in == nil || !slices.Contains(in.mod.fixedSlots, uint32(slot)) {
+	if in == nil || !inList(in.mod.fixedSlots, uint32(slot)) {
 		return nil
 	}
 	if next != nil && collapseSpace(next.opt.ID) == collapseSpace(in.mod.opt.ID) {
@@ -814,8 +878,9 @@ func (c *Configuration) ClearSubslot(slot, subslot uint16) error {
 // Capabilities.Ports); the plugged modules with their virtual submodules
 // and then their configurable ones in subslot order; and as the Catalog,
 // per module reference in file order, the module with its default
-// submodules, less those whose default does not resolve. Without
-// configurable submodules it is ToModel's model.
+// submodules, less those whose default does not resolve; the entries of
+// one module share its submodules, and the DAP and the entries of the
+// Catalog share the records of a SubmoduleItem they use. Without configurable submodules it is ToModel's model.
 //
 // It returns an error matching profinet.ErrInvalidConfig for a subslot
 // that several submodules are used in by default and that no Select or
@@ -826,11 +891,12 @@ func (c *Configuration) ClearSubslot(slot, subslot uint16) error {
 // MaxModelRecordOctets in the plugged submodules.
 func (c *Configuration) Resolve() (*model.Device, error) {
 	m := *c.base
+	cp := newCopies()
 	m.Capabilities.SupportedRTClasses = slices.Clone(c.base.Capabilities.SupportedRTClasses)
 	m.Capabilities.ReductionRatios = slices.Clone(c.base.Capabilities.ReductionRatios)
-	m.DAP = cloneModule(c.base.DAP)
+	m.DAP = cp.module(c.base.DAP)
 	m.Slots, m.Catalog = nil, nil
-	extra, ports, err := c.dapOpts.resolve(0, c.dapSel)
+	extra, ports, err := c.dapOpts.resolve(0, c.dapSel, cp)
 	if err != nil {
 		return nil, err
 	}
@@ -839,20 +905,27 @@ func (c *Configuration) Resolve() (*model.Device, error) {
 	if n := len(m.DAP.Submodules); n > maxModuleSubmodules {
 		return nil, invalid("the DAP has %d submodules, more than the %d a C_SDU carries", n, maxModuleSubmodules)
 	}
-	plugged := recordOctets(m.DAP.Submodules)
+	// Each slot has its own records, and the slots are bounded as Validate
+	// bounds them before more of them are made. The entries of the catalog
+	// share theirs.
+	plugged, submodules, records := recordOctets(m.DAP.Submodules), len(m.DAP.Submodules), recordCount(m.DAP.Submodules)
 	for _, s := range c.Slots() {
 		in := c.slots[s]
-		mod, err := in.mod.resolve(s, in.sel)
+		mod, err := in.mod.resolve(s, in.sel, newCopies())
 		if err != nil {
 			return nil, err
 		}
 		if plugged += recordOctets(mod.Submodules); plugged > MaxModelRecordOctets {
 			return nil, fmt.Errorf("gsdml: %w: parameter records of more than %d octets in the plugged modules", profinet.ErrResourceExhausted, MaxModelRecordOctets)
 		}
+		submodules += len(mod.Submodules)
+		if records += recordCount(mod.Submodules); submodules > maxModuleSubmodules || records > maxPluggedRecords {
+			return nil, invalid("more than %d submodules or %d parameter records in the plugged modules", maxModuleSubmodules, maxPluggedRecords)
+		}
 		m.Slots = append(m.Slots, model.Slot{Number: s, Module: mod})
 	}
 	for _, mo := range c.modules {
-		if mod, err := mo.resolve(0, nil); err == nil {
+		if mod, err := mo.resolve(0, nil, cp); err == nil {
 			m.Catalog = append(m.Catalog, mod)
 		}
 	}
@@ -863,15 +936,30 @@ func (c *Configuration) Resolve() (*model.Device, error) {
 }
 
 // resolve is the module of a reference with the choices sel, for slot.
-func (mo *moduleOpt) resolve(slot uint16, sel map[uint16]*SubmoduleOption) (model.Module, error) {
-	mod := cloneModule(mo.opt.Module)
-	extra, _, err := mo.owner.resolve(slot, sel)
+// References to one module without choices share its submodules in cp.
+func (mo *moduleOpt) resolve(slot uint16, sel map[uint16]*SubmoduleOption, cp *copies) (model.Module, error) {
+	mod := mo.opt.Module
+	if subs, ok := cp.resolved[mo.owner]; ok && len(sel) == 0 {
+		mod.Submodules = subs
+		return mod, nil
+	}
+	if err := cp.failed[mo.owner]; err != nil && slot == 0 && len(sel) == 0 {
+		return model.Module{}, err
+	}
+	mod = cp.module(mod)
+	extra, _, err := mo.owner.resolve(slot, sel, cp)
+	if n := len(mod.Submodules) + len(extra); err == nil && n > maxModuleSubmodules {
+		err = invalid("slot %d: module %s has %d submodules, more than the %d a C_SDU carries", slot, clip(mo.opt.ID), n, maxModuleSubmodules)
+	}
 	if err != nil {
+		if slot == 0 && len(sel) == 0 {
+			cp.failed[mo.owner] = err
+		}
 		return model.Module{}, err
 	}
 	mod.Submodules = append(mod.Submodules, extra...)
-	if n := len(mod.Submodules); n > maxModuleSubmodules {
-		return model.Module{}, invalid("slot %d: module %s has %d submodules, more than the %d a C_SDU carries", slot, clip(mo.opt.ID), n, maxModuleSubmodules)
+	if len(sel) == 0 {
+		cp.resolved[mo.owner] = mod.Submodules
 	}
 	return mod, nil
 }
@@ -880,7 +968,7 @@ func (mo *moduleOpt) resolve(slot uint16, sel map[uint16]*SubmoduleOption) (mode
 // sel: the fixed ones, the chosen ones, and in the other subslots the
 // used ones. It returns them in subslot order and the number of ports
 // among them.
-func (ow *owner) resolve(slot uint16, sel map[uint16]*SubmoduleOption) ([]model.Submodule, int, error) {
+func (ow *owner) resolve(slot uint16, sel map[uint16]*SubmoduleOption, cp *copies) ([]model.Submodule, int, error) {
 	if ow.err != nil {
 		return nil, 0, ow.err
 	}
@@ -915,6 +1003,9 @@ func (ow *owner) resolve(slot uint16, sel map[uint16]*SubmoduleOption) ([]model.
 	for s := range placed {
 		subslots = append(subslots, s)
 	}
+	if n := len(subslots); n > maxModuleSubmodules {
+		return nil, 0, invalid("slot %d: %s has %d configurable submodules, more than the %d a C_SDU carries", slot, ow.name, n, maxModuleSubmodules)
+	}
 	slices.Sort(subslots)
 	out := make([]model.Submodule, 0, len(subslots))
 	ports := 0
@@ -923,7 +1014,7 @@ func (ow *owner) resolve(slot uint16, sel map[uint16]*SubmoduleOption) ([]model.
 		if o.Err != nil {
 			return nil, 0, fmt.Errorf("gsdml: slot %d subslot %d: %s submodule %s: %w", slot, s, ow.name, clip(o.ID), o.Err)
 		}
-		sm := cloneSubmodule(o.Submodule)
+		sm := cp.submodule(o.Submodule)
 		sm.Subslot = s
 		out = append(out, sm)
 		if o.Port {
@@ -931,23 +1022,6 @@ func (ow *owner) resolve(slot uint16, sel map[uint16]*SubmoduleOption) ([]model.
 		}
 	}
 	return out, ports, nil
-}
-
-func cloneSubmodule(s model.Submodule) model.Submodule {
-	s.Records = slices.Clone(s.Records)
-	for i := range s.Records {
-		s.Records[i].Default = slices.Clone(s.Records[i].Default)
-	}
-	return s
-}
-
-func cloneModule(m model.Module) model.Module {
-	subs := make([]model.Submodule, len(m.Submodules))
-	for i := range m.Submodules {
-		subs[i] = cloneSubmodule(m.Submodules[i])
-	}
-	m.Submodules = subs
-	return m
 }
 
 // listRange is a value or a range lo..hi of a ValueList.

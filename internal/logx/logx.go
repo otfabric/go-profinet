@@ -20,7 +20,10 @@ package logx
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-profinet"
 )
@@ -97,10 +100,21 @@ func (e entry) String() string {
 	sb.WriteString(e.msg)
 	for i := 0; i < len(e.kv); i += 2 {
 		if i+1 < len(e.kv) {
-			fmt.Fprintf(&sb, " %v=%v", e.kv[i], e.kv[i+1])
+			sb.WriteString(" " + text(e.kv[i]) + "=" + text(e.kv[i+1]))
 		} else {
-			fmt.Fprintf(&sb, " %v", e.kv[i])
+			sb.WriteString(" " + text(e.kv[i]))
 		}
 	}
 	return sb.String()
+}
+
+// text formats a value for a line of text. A value that holds something
+// other than printable characters is quoted: many are what a peer sent (a
+// station name, say), and one must not end the line or drive a terminal.
+func text(v any) string {
+	s := fmt.Sprint(v)
+	if strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) || !utf8.ValidString(s) {
+		return strconv.Quote(s)
+	}
+	return s
 }

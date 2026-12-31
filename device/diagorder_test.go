@@ -127,8 +127,11 @@ func TestDiagnosisOrder(t *testing.T) {
 // than its ctx.
 func TestDiagnosisWaitCancelled(t *testing.T) {
 	d, _ := diagPeer(t)
-	d.diagSem <- struct{}{}
-	defer func() { <-d.diagSem }()
+	_, unlock, err := d.lockDiag(context.Background(), key{1, 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	x := pnio.DiagnosisItem{ChannelNumber: 1, ErrorType: pnio.ChannelErrLineBreak}

@@ -103,7 +103,7 @@ func TestReparameterizeStates(t *testing.T) {
 }
 
 func TestReparameterizeRefused(t *testing.T) {
-	cd, _ := runningWith(t, &prmHandler{fail: true}, DeviceConfig{ReconnectMin: time.Hour})
+	cd, _ := runningWith(t, &prmHandler{fail: true}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, ReconnectMin: time.Hour})
 	if err := cd.Reparameterize(context.Background(), nil); !errors.Is(err, profinet.ErrAborted) {
 		t.Fatalf("refused PrmEnd: %v", err)
 	}
@@ -310,12 +310,18 @@ func TestReparameterizeStoppedWhileWaiting(t *testing.T) {
 	n := newNet(t)
 	c, _ := n.controller()
 	dev, _ := n.device(devIP)
-	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel()})
+	cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel()})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitState(t, cd, StateRunning, 10*time.Second)
-	cd.reparam.Lock() // a re-parameterization in progress
+	cd.reparam <- struct{}{} // a re-parameterization in progress
+	// A wait ends with its context.
+	short, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := cd.Reparameterize(short, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("waiting beyond the context: %v", err)
+	}
 	done := make(chan error, 1)
 	go func() {
 		done <- cd.Reparameterize(context.Background(), []Parameter{{Slot: 2, Subslot: 1, Index: 0x10, Data: []byte{0, 3}}})
@@ -323,7 +329,7 @@ func TestReparameterizeStoppedWhileWaiting(t *testing.T) {
 	eventually(t, 10*time.Second, "Reparameterize waiting for the lock", func() bool {
 		buf := make([]byte, 1<<20)
 		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
-			if strings.Contains(g, "(*Device).Reparameterize") && strings.Contains(g, "sync.(*Mutex).Lock") {
+			if strings.Contains(g, "(*Device).Reparameterize") && strings.Contains(g, "[select") {
 				return true
 			}
 		}
@@ -334,7 +340,7 @@ func TestReparameterizeStoppedWhileWaiting(t *testing.T) {
 		st, _ := cd.State()
 		return st != StateRunning
 	})
-	cd.reparam.Unlock()
+	<-cd.reparam
 	if err := <-done; !errors.Is(err, profinet.ErrInvalidState) {
 		t.Fatalf("Reparameterize: %v", err)
 	}

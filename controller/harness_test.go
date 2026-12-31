@@ -61,6 +61,8 @@ type tnet struct {
 	t   *testing.T
 	net *vnet.Network
 	n   atomic.Uint32
+	// wrap, when set, stands between the next nodes and their endpoints.
+	wrap func(l2.Port) l2.Port
 }
 
 func newNet(t *testing.T) *tnet {
@@ -77,7 +79,11 @@ func (n *tnet) node(ip string) *node {
 	if err != nil {
 		n.t.Fatal(err)
 	}
-	mux := l2.NewMux(ep)
+	var port l2.Port = ep
+	if n.wrap != nil {
+		port = n.wrap(ep)
+	}
+	mux := l2.NewMux(port)
 	cfg := netstack.Config{}
 	if ip != "" {
 		cfg.Addr, cfg.Mask = netip.MustParseAddr(ip), mask
@@ -340,3 +346,8 @@ func wantStatus(t *testing.T, err error, code1, code2 uint8) {
 		t.Fatalf("err %v, want code1 0x%02X code2 0x%02X", err, code1, code2)
 	}
 }
+
+// stallHold is a data hold and watchdog factor (6 s in cycles of the
+// default 4 ms) that rides out the scheduling stalls of a CI runner; the
+// default, 40 ms, does not (see e2e).
+const stallHold = 1500

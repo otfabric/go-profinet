@@ -73,7 +73,8 @@ type Config struct {
 	// Allowed restricts what the controller sends: the Connect, record
 	// reads and writes and Controls of its devices, CheckTopology and
 	// OpenSupervisor, and, through OpDCPSet and DCPBlocks, the DCP Sets
-	// of Controller.DCP (see [Allowlist]). nil restricts nothing. New
+	// of Controller.DCP (see [Allowlist]). It does not see what the
+	// application sends through Controller.RPC. nil restricts nothing. New
 	// keeps a copy. Set it or DCP.Allowed, not both.
 	Allowed *Allowlist
 	// CloseTimeout bounds how long Device.Close and Close wait for

@@ -172,13 +172,14 @@ func TestOnInputBlockedAcrossReconnects(t *testing.T) {
 			}
 		}()
 		c, c1, _, d1, _ := ctrlTwo(t, func(*Config) {}, DeviceConfig{
+			DataHoldFactor: stallHold, WatchdogFactor: stallHold,
 			OnState: func(State, State, error) { states.Add(1) },
 			OnInput: func() {
 				if calls.Add(1) == 1 {
 					close(in)
 				}
 				appHoldOnInput(gate)
-			}}, DeviceConfig{})
+			}}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 		entered(t, in, "OnInput")
 		for i := range 4 {
 			was := states.Load()
@@ -234,7 +235,7 @@ func TestCloseFromOnInput(t *testing.T) {
 			ready, returned := make(chan struct{}), make(chan time.Duration, 1)
 			var once sync.Once
 			var cd *Device
-			cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), OnInput: func() {
+			cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), OnInput: func() {
 				once.Do(func() {
 					<-ready
 					_, _, _ = cd.Input(1, 1)
@@ -274,7 +275,7 @@ func TestOnInputFailures(t *testing.T) {
 			n := newNet(t)
 			c, _ := n.controller()
 			dev, _ := n.device(devIP)
-			cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), OnInput: fail})
+			cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), OnInput: fail})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -298,7 +299,7 @@ func TestOnInputFailures(t *testing.T) {
 func TestAddDeviceRefusedLeavesNoGoroutine(t *testing.T) {
 	n := newNet(t)
 	c, _ := n.controller()
-	cfg := DeviceConfig{StationName: "dut", Model: testModel(), OnInput: func() {}, OnState: func(State, State, error) {}}
+	cfg := DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), OnInput: func() {}, OnState: func(State, State, error) {}}
 	if _, err := c.AddDevice(cfg); err != nil {
 		t.Fatal(err)
 	}

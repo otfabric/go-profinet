@@ -9,10 +9,14 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   ci:
+    # Its coverage upload signs in to Codecov with the token; no other job
+    # needs one.
+    permissions:
+      contents: read
+      id-token: write
     uses: otfabric/.github/.github/workflows/go-ci.yml@v3.10.0
     with:
       # otfabric-policy runs in docs.yml, on every pull request and push to main.
@@ -152,11 +156,21 @@ jobs:
           sudo ip link set pnA up
           sudo ip link set pnB up
           sudo sysctl -qw net.ipv6.conf.pnA.disable_ipv6=1 net.ipv6.conf.pnB.disable_ipv6=1
+          # The second pair of scripts/l2-test.sh.
+          sudo ip link add pnC type veth peer name pnD
+          sudo ip link set pnC up
+          sudo ip link set pnD up
+          sudo sysctl -qw net.ipv6.conf.pnC.disable_ipv6=1 net.ipv6.conf.pnD.disable_ipv6=1
+          sudo ip addr add 192.0.2.1/24 dev pnC
+          sudo ip neigh replace 192.0.2.2 lladdr "$(cat /sys/class/net/pnD/address)" dev pnC nud permanent
       - name: Tests as root
         run: |
           go test -c -race -cover -coverpkg=./l2/... -o afpacket.test ./l2/afpacket
           go test -c -race -o e2e.test ./e2e
-          sudo PROFINET_L2_IFACE_A=pnA PROFINET_L2_IFACE_B=pnB ./afpacket.test -test.v -test.count=1 -test.coverprofile=l2.out
+          sudo PROFINET_L2_REQUIRE=1 PROFINET_L2_IFACE_A=pnA PROFINET_L2_IFACE_B=pnB PROFINET_L2_IFACE_C=pnC PROFINET_L2_IFACE_D=pnD PROFINET_L2_CSUM_TX=pnC PROFINET_L2_CSUM_RX=pnD ./afpacket.test -test.v -test.count=1 -test.coverprofile=l2.out
+          # The race detector allocates: the allocation test runs without it.
+          go test -c -o afpacket-norace.test ./l2/afpacket
+          sudo PROFINET_L2_REQUIRE=1 PROFINET_L2_IFACE_A=pnA PROFINET_L2_IFACE_B=pnB ./afpacket-norace.test -test.v -test.count=1 -test.run TestNoAllocations
           sudo PROFINET_L2_IFACE_A=pnA PROFINET_L2_IFACE_B=pnB ./e2e.test -test.v -test.count=1 -test.run TestRealL2
           go tool cover -func=l2.out | tail -1 >> "$GITHUB_STEP_SUMMARY"
         env:

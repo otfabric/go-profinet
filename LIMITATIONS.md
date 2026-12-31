@@ -468,6 +468,15 @@ hands them over, so `netstack` counts such a UDP datagram in
   read: go-profinet leaves the IOCS of the inputs good, as it goes on taking
   them. What a device's outputs do is the device's. It was tested against
   go-profinet's device only.
+- Three rules are go-profinet's own, taken from no other implementation: a
+  Connect whose input FrameID another AR uses towards the same station is
+  refused (IOCR block, field 9), after an AR it replaces was ended; an alarm
+  PDU whose source reference is not that of the AR's AlarmCR is ignored; and
+  while a DCP Set is carried out a Connect is refused (CMRPC "state
+  conflict"), to be repeated.
+- With several LLDP neighbors on one port (a switch that forwards LLDP) the
+  peer of the port, its alias in DCP and its peer check are those of the
+  neighbor heard from most recently, and change with every frame.
 - The LLDP TTL of 21 s is p-net v2.0.0's (its release notes cite the
   PROFINET test specification, which go-profinet has not read).
 

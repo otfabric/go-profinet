@@ -24,6 +24,17 @@ const (
 	MaxElements = 1 << 20
 	// MaxDepth is the deepest element nesting.
 	MaxDepth = 256
+
+	// maxNamespaceName is the longest namespace name, in octets. Marshal
+	// writes a name again for each element that changes the namespace or has
+	// an attribute of it.
+
+	// maxDigits is the longest Integer or Decimal, in characters (XML
+	// Schema Part 2, 3.2.3 asks for 18 digits at least).
+
+	// manyAttrs is the number of attributes from which duplicates are
+	// found with an index.
+
 )
 ```
 

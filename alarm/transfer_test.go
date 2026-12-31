@@ -55,7 +55,7 @@ func TestStartAcknowledged(t *testing.T) {
 // and the next PDU follows in sequence. With Send, the PDU would have
 // been left pending and retransmitted only by the next Send.
 func TestStartOutlivesContext(t *testing.T) {
-	_, b, ea, _ := pair(t, 20*time.Millisecond, 10)
+	_, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	b.ep.SetLinkUp(false) // the peer sees nothing yet
 	ctx, cancel := context.WithCancel(context.Background())
 	tr, err := ea.Start(ctx, []byte("x"))
@@ -89,7 +89,7 @@ func TestStartOutlivesContext(t *testing.T) {
 // A Start whose context ends before its PDU could go out (the PDU before
 // it is still in transfer) sends nothing and uses no sequence number.
 func TestStartWaitsForSlot(t *testing.T) {
-	_, b, ea, _ := pair(t, 20*time.Millisecond, 10)
+	_, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	b.ep.SetLinkUp(false)
 	tr, err := ea.Start(context.Background(), []byte("x"))
 	if err != nil {
@@ -123,7 +123,7 @@ func TestStartWaitsForSlot(t *testing.T) {
 // A first transmission that fails gives the sequence number back: no
 // transfer, and the next Start is accepted in sequence.
 func TestStartTransmitFailure(t *testing.T) {
-	a, b, ea, _ := pair(t, 20*time.Millisecond, 2)
+	a, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	a.ep.SetLinkUp(false)
 	if tr, err := ea.Start(context.Background(), []byte("x")); !errors.Is(err, profinet.ErrLinkDown) || tr != nil {
 		t.Fatalf("Start on a down link: %v %v", tr, err)
@@ -191,7 +191,7 @@ func TestStartClose(t *testing.T) {
 // Start retransmits a PDU an earlier Send left pending before its own,
 // and gives up when its context ends first: its own PDU never leaves.
 func TestStartAfterPendingSend(t *testing.T) {
-	_, b, ea, _ := pair(t, 20*time.Millisecond, 50)
+	_, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	b.ep.SetLinkUp(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()

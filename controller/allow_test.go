@@ -191,27 +191,27 @@ func TestAllowlistStartup(t *testing.T) {
 		cfg   DeviceConfig
 		check func(error) bool
 	}{
-		{"no connect", &Allowlist{Operations: without(OpConnect)}, nil, DeviceConfig{}, func(err error) bool {
+		{"no connect", &Allowlist{Operations: without(OpConnect)}, nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold}, func(err error) bool {
 			var na *NotAllowedError
 			return errors.As(err, &na) && na.Op == OpConnect
 		}},
-		{"no PrmEnd", &Allowlist{Operations: without(OpPrmEnd)}, nil, DeviceConfig{}, func(err error) bool {
+		{"no PrmEnd", &Allowlist{Operations: without(OpPrmEnd)}, nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold}, func(err error) bool {
 			var na *NotAllowedError
 			return errors.As(err, &na) && na.Op == OpPrmEnd
 		}},
-		{"no write", &Allowlist{Operations: without(OpWrite)}, nil, DeviceConfig{Parameters: []Parameter{param}}, func(err error) bool {
+		{"no write", &Allowlist{Operations: without(OpWrite)}, nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, Parameters: []Parameter{param}}, func(err error) bool {
 			var na *NotAllowedError
 			return errors.As(err, &na) && na.Op == OpWrite && na.Record == Record{Slot: 2, Subslot: 1, Index: 0x10}
 		}},
-		{"parameter outside the write indexes", &Allowlist{Operations: all, WriteIndexes: []IndexRange{{0x11, 0x7FFF}}}, nil, DeviceConfig{Parameters: []Parameter{param}}, func(err error) bool {
+		{"parameter outside the write indexes", &Allowlist{Operations: all, WriteIndexes: []IndexRange{{0x11, 0x7FFF}}}, nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, Parameters: []Parameter{param}}, func(err error) bool {
 			var na *NotAllowedError
 			return errors.As(err, &na) && na.Op == OpWrite && na.Record.Index == 0x10
 		}},
-		{"IP assignment, Config.Allowed", &Allowlist{Operations: all, DCPBlocks: []dcp.BlockID{dcp.DeviceName}}, nil, DeviceConfig{IP: suite(devIP), AssignIP: true}, func(err error) bool {
+		{"IP assignment, Config.Allowed", &Allowlist{Operations: all, DCPBlocks: []dcp.BlockID{dcp.DeviceName}}, nil, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, IP: suite(devIP), AssignIP: true}, func(err error) bool {
 			var na *dcp.NotAllowedError
 			return errors.As(err, &na) && na.Block == dcp.IPParameter
 		}},
-		{"IP assignment, Config.DCP.Allowed", nil, &dcp.SetAllowlist{}, DeviceConfig{IP: suite(devIP), AssignIP: true}, func(err error) bool {
+		{"IP assignment, Config.DCP.Allowed", nil, &dcp.SetAllowlist{}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, IP: suite(devIP), AssignIP: true}, func(err error) bool {
 			var na *dcp.NotAllowedError
 			return errors.As(err, &na) && na.Block == dcp.IPParameter
 		}},

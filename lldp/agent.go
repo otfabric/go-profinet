@@ -100,6 +100,12 @@ type Neighbor struct {
 	Changed time.Time `json:"changed"`
 }
 
+// entry is a neighbor in the agent's table.
+type entry struct {
+	Neighbor
+	heard uint64 // the number of its last frame, from 1
+}
+
 // Alias returns the PROFINET AliasName of the device connected to this
 // neighbor: the neighbor's port ID, followed by "." and its chassis ID
 // unless the port ID already carries the station name.
@@ -138,7 +144,8 @@ type AgentOptions struct {
 	// LocalTimeout bounds the wait for Local; zero means
 	// DefaultLocalTimeout.
 	LocalTimeout time.Duration
-	// MaxNeighbors bounds the table; zero means 16.
+	// MaxNeighbors bounds the table; zero means 16. In a full table a new
+	// neighbor takes the place of the one heard from longest ago.
 	MaxNeighbors int
 	// OnChange is called after the neighbor table changed: a frame
 	// arrived (new or refreshed information), a neighbor expired or left
@@ -175,7 +182,10 @@ type Agent struct {
 	opts AgentOptions
 
 	mu        sync.Mutex
-	neighbors map[string]*Neighbor
+	neighbors map[string]*entry
+	// frames counts the frames taken. The neighbors are ordered by it and
+	// not by the clock, which may stand still between two frames.
+	frames uint64
 	// lastIndex is the Index of the newest neighbor.
 	lastIndex uint32
 
@@ -228,7 +238,7 @@ func NewAgent(mux *l2.Mux, opts AgentOptions) (*Agent, error) {
 	var lane *logx.Lane
 	lane, opts.Logger = logx.Owned(opts.Logger)
 	ctx, cancel := context.WithCancel(context.Background())
-	a := &Agent{mux: mux, sub: sub, opts: opts, neighbors: map[string]*Neighbor{}, cancel: cancel, lane: lane, lexec: guard.NewExec()}
+	a := &Agent{mux: mux, sub: sub, opts: opts, neighbors: map[string]*entry{}, cancel: cancel, lane: lane, lexec: guard.NewExec()}
 	if opts.OnChange != nil {
 		// One pending call at most: the changes made while OnChange runs
 		// are reported by one more call.
@@ -309,18 +319,17 @@ func (a *Agent) Transmitting() bool { return !a.silent.Load() }
 func (a *Agent) Latest() (Neighbor, bool) {
 	a.mu.Lock()
 	expired := a.expireLocked(time.Now())
-	var best Neighbor
-	found := false
+	var best entry
 	for _, n := range a.neighbors {
-		if !found || n.Updated.After(best.Updated) {
-			best, found = *n, true
+		if n.heard > best.heard {
+			best = *n
 		}
 	}
 	a.mu.Unlock()
 	if expired > 0 {
 		a.changed()
 	}
-	return best, found
+	return best.Neighbor, best.heard > 0
 }
 
 // Close stops the agent's periodic transmission and its reception. It is
@@ -482,13 +491,23 @@ func (a *Agent) update(src ethernet.MAC, f Frame, now time.Time) {
 	n, ok := a.neighbors[k]
 	if !ok {
 		if len(a.neighbors) >= a.opts.MaxNeighbors {
-			return
+			// The one heard from longest ago makes room, whatever lifetime
+			// it announced.
+			oldest := ""
+			for id, o := range a.neighbors {
+				if oldest == "" || o.heard < a.neighbors[oldest].heard {
+					oldest = id
+				}
+			}
+			delete(a.neighbors, oldest)
 		}
-		n = &Neighbor{Index: a.nextIndexLocked(), Changed: now}
+		n = &entry{Neighbor: Neighbor{Index: a.nextIndexLocked(), Changed: now}}
 		a.neighbors[k] = n
 	} else if !sameInfo(&n.Frame, &f) || n.MAC != src {
 		n.Changed = now
 	}
+	a.frames++
+	n.heard = a.frames
 	n.MAC, n.Frame, n.Updated = src, f, now
 	n.Expires = now.Add(time.Duration(f.TTL) * time.Second)
 }
@@ -542,7 +561,7 @@ func (a *Agent) Neighbors() []Neighbor {
 	expired := a.expireLocked(time.Now())
 	out := make([]Neighbor, 0, len(a.neighbors))
 	for _, n := range a.neighbors {
-		out = append(out, *n)
+		out = append(out, n.Neighbor)
 	}
 	a.mu.Unlock()
 	if expired > 0 {
@@ -557,14 +576,18 @@ func (a *Agent) Neighbors() []Neighbor {
 	return out
 }
 
-// Alias returns the AliasName derived from the first neighbor, or "" when
-// there is none.
+// Alias returns the AliasName derived from the neighbor heard from most
+// recently (Latest), or "" when there is none. A link has one peer: after
+// another device was plugged in, the one before it, whose lifetime has not
+// ended, does not count any more. Behind a switch that forwards LLDP the
+// neighbors take turns, and so does the alias. The choice is this
+// package's own.
 func (a *Agent) Alias() string {
-	ns := a.Neighbors()
-	if len(ns) == 0 {
+	n, ok := a.Latest()
+	if !ok {
 		return ""
 	}
-	return ns[0].Alias()
+	return n.Alias()
 }
 
 // ttl is the TTL of the frames the agent sends.

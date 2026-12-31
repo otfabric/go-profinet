@@ -50,16 +50,21 @@ type ar struct {
 	// match are the submodules whose expected and real ident match;
 	// which of them the AR owns is in Device.owner.
 	match map[key]bool
+	// gone is set once the AR gave its submodules back (releaseOwnership):
+	// it inherits none any more. Guarded by Device.imgMu.
+	gone bool
 	// seq orders the IOCARs by their Connect: ownership released by one
 	// goes to the earliest other AR that expects the submodule.
 	seq uint64
 
 	inLayout, outLayout rt.Layout
-	provider            *rt.Provider
-	consumer            *rt.Consumer
-	provTask, wdTask    *rt.Task
-	cycle               time.Duration
-	outTiming           outTiming
+	// inKey is the AR's entry in Device.inputCRs, guarded by Device.mu.
+	inKey            inputKey
+	provider         *rt.Provider
+	consumer         *rt.Consumer
+	provTask, wdTask *rt.Task
+	cycle            time.Duration
+	outTiming        outTiming
 	// outSeen is set by the first output frame, outStatus the DataStatus
 	// of the newest (OnOutput). Only storeOutputs uses them, which the
 	// consumer calls one frame at a time.
@@ -70,6 +75,10 @@ type ar struct {
 	alarmRef            uint16
 	maxAlarmData        uint16
 	alarmAckTimeout     time.Duration
+	// alarmTimeout and alarmRetries are the RTA timeout and retries of the
+	// Connect.
+	alarmTimeout time.Duration
+	alarmRetries int
 
 	mu    sync.Mutex
 	state ARState
@@ -101,7 +110,10 @@ type ar struct {
 	// the others per priority (src/common/pf_alarm.c, rtlabs-com/p-net
 	// v2.0.0).
 	alarmSem [2]chan struct{}
-	iocs     map[key]uint8 // the controller's consumer status of our inputs
+	// diagSem is held by the diagnosis operation reporting to this AR
+	// (lockDiag).
+	diagSem chan struct{}
+	iocs    map[key]uint8 // the controller's consumer status of our inputs
 	// cmiTimer is the CM activity timer: it runs from the Connect until
 	// the AR reaches Data or ends (nil from then on). A Read, Write or
 	// Control request on the AR stops it, and its response restarts it
@@ -536,6 +548,13 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 			return fail(pnio.Code1IOCRBlock, 4)
 		}
 	}
+	// The device sends the AR's cyclic and alarm frames to InitiatorMAC and
+	// takes those of the controller from it: it is one station's address.
+	// p-net refuses a multicast address with the same code; without cyclic
+	// data and alarms (a supervisor's AR) nothing uses the address.
+	if mac := arb.InitiatorMAC; mac[0]&1 != 0 || mac.IsZero() && (!iosar || req.AlarmCR != nil) {
+		return fail(pnio.Code1ARBlock, 7)
+	}
 	if !iosar && (in == nil || out == nil) {
 		return fail(pnio.Code1CMRPC, pnio.CMRPCIOCRMissing)
 	}
@@ -570,6 +589,14 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		}
 	}
 
+	// A name change or a reset from here on ends what this Connect asks
+	// for, as it ends the ARs there are.
+	d.mu.Lock()
+	epoch := d.epoch
+	d.mu.Unlock()
+
+	d.awaitEnding(ctx, arb)
+
 	// The application decides before anything of an AR this Connect
 	// replaces is touched and before the Connect holds a reservation.
 	asked, decided := (*ar)(nil), d.cfg.Authorize != nil
@@ -591,7 +618,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	}
 
 	d.mu.Lock()
-	if d.closed || d.resetting {
+	if !d.connectable(epoch) {
 		d.mu.Unlock()
 		return fail(pnio.Code1CMRPC, pnio.CMRPCStateConflict)
 	}
@@ -609,15 +636,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	// cannot exceed MaxARs between this check and the insertion. Several
 	// IO controllers may connect (shared device): each submodule belongs
 	// to one of them (claimOwnership).
-	// An AR that a Connect in progress replaces counts once: its
-	// replacement holds a reservation already.
-	count := d.reserved
-	for _, a := range d.ars {
-		if a != rerun && !d.replacing[a] {
-			count++
-		}
-	}
-	if count >= d.model.Capabilities.MaxARs {
+	if d.arsBesideLocked(rerun) >= d.model.Capabilities.MaxARs {
 		d.mu.Unlock()
 		return fail(pnio.Code1CMRPC, pnio.CMRPCOutOfARs)
 	}
@@ -682,6 +701,20 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		a.ctrlPort = int(req.ARRPC.InitiatorRPCServerPort)
 	}
 	_, a.match = d.moduleDiff(req.Expected, nil)
+	// A Connect that fails from here on gives its submodules back, those it
+	// inherited from the AR it replaces included, and the port state it
+	// reset.
+	established := false
+	var undoPDev func() // set for an IOCAR, which resets its ports
+	defer func() {
+		if !established && !iosar {
+			d.releaseOwnership(a)
+			d.srLeave(a)
+			if undoPDev != nil {
+				undoPDev()
+			}
+		}
+	}()
 	if rerun != nil {
 		// The submodules of the replaced AR go to the new one, not to
 		// another controller's.
@@ -697,23 +730,10 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	if !iosar {
 		locked = d.claimOwnership(a)
 	}
-	var undoPDev func() // set for an IOCAR, which resets its ports
 	if arb.Type == pnio.ARTypeIOCARSingle {
 		undoPDev = d.resetPDev(a, locked)
 	}
 	diff, _ := d.moduleDiff(req.Expected, locked)
-	// A Connect that fails from here on gives its submodules back, and the
-	// port state it reset.
-	established := false
-	defer func() {
-		if !established && !iosar {
-			d.releaseOwnership(a)
-			d.srLeave(a)
-			if undoPDev != nil {
-				undoPDev()
-			}
-		}
-	}()
 
 	resp := &pnio.ConnectResponse{
 		AR: pnio.ARBlockRes{Type: arb.Type, ARUUID: arb.ARUUID, SessionKey: arb.SessionKey, ResponderMAC: d.mux.HardwareAddr(), UDPRTPort: pnio.LT},
@@ -725,6 +745,18 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	resp.ARServer = &pnio.ARServerBlock{StationName: d.StationName()}
 
 	if !iosar {
+		if !d.claimInput(a, in) {
+			// Another AR sends its inputs to this station with this
+			// FrameID: the station could not tell the two apart. The rule
+			// and the error (that of a bad FrameID, field 9) are
+			// go-profinet's own.
+			return fail(pnio.Code1IOCRBlock, 9)
+		}
+		defer func() {
+			if !established {
+				d.releaseInput(a)
+			}
+		}()
 		outID, err := d.allocFrameID(a, out)
 		if err != nil {
 			return fail(pnio.Code1CMRPC, pnio.CMRPCOutOfMemory)
@@ -766,9 +798,9 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		h(a, connectAbortable)
 	}
 	d.mu.Lock()
-	if d.closed || d.resetting {
-		// Close or a reset ran meanwhile and aborted the ARs it found:
-		// this one ends here, with what it started.
+	if !d.connectable(epoch) {
+		// Close, a DCP Set or a reset ran meanwhile and aborted the
+		// ARs it found: this one ends here, with what it started.
 		d.mu.Unlock()
 		d.abort(a, pnio.AbortDeactivated, false)
 		return fail(pnio.Code1CMRPC, pnio.CMRPCStateConflict)
@@ -815,6 +847,35 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	return resp, nil
 }
 
+// inputKey is what tells the frames of an input CR apart at the station
+// that receives them, next to the device's own address.
+type inputKey struct {
+	mac ethernet.MAC
+	id  uint16
+}
+
+// claimInput reserves the destination and FrameID of an AR's input CR; it
+// reports false when another AR has them.
+func (d *Device) claimInput(a *ar, in *pnio.IOCRBlockReq) bool {
+	k := inputKey{a.ctrlMAC, in.FrameID}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.inputCRs[k] != nil {
+		return false
+	}
+	d.inputCRs[k], a.inKey = a, k
+	return true
+}
+
+// releaseInput gives back what claimInput reserved.
+func (d *Device) releaseInput(a *ar) {
+	d.mu.Lock()
+	if d.inputCRs[a.inKey] == a {
+		delete(d.inputCRs, a.inKey)
+	}
+	d.mu.Unlock()
+}
+
 // allocFrameID gives the AR a the FrameID of its output CR.
 func (d *Device) allocFrameID(a *ar, out *pnio.IOCRBlockReq) (uint16, error) {
 	lo, hi, _ := pnio.FrameIDRange(out.RTClass())
@@ -859,13 +920,14 @@ func (d *Device) openAlarms(a *ar, req *pnio.AlarmCRBlockReq) error {
 	}
 	a.alarmRef = alloc()
 	a.maxAlarmData = min(req.MaxAlarmDataLength, 1432)
-	a.alarmAckTimeout = time.Duration(req.RTATimeoutFactor) * 100 * time.Millisecond * time.Duration(req.RTARetries+1)
+	a.alarmTimeout, a.alarmRetries = time.Duration(req.RTATimeoutFactor)*100*time.Millisecond, int(req.RTARetries)
+	a.alarmAckTimeout = a.alarmTimeout * time.Duration(a.alarmRetries+1)
 	base := alarm.EndpointConfig{
 		LocalRef:  a.alarmRef,
 		RemoteRef: req.LocalAlarmReference,
 		RemoteMAC: a.ctrlMAC,
-		Timeout:   time.Duration(req.RTATimeoutFactor) * 100 * time.Millisecond,
-		Retries:   int(req.RTARetries),
+		Timeout:   a.alarmTimeout,
+		Retries:   a.alarmRetries,
 		OnData:    func(b []byte) { d.alarmData(a, b) },
 		OnErr: func(st pnio.Status) {
 			// On the alarm manager's goroutine: the abort logs the status.
@@ -1016,8 +1078,11 @@ func (d *Device) watchIdle(a *ar) {
 	d.goTracked(func() {
 		t := time.NewTicker(max(a.cmiTimeout/4, 50*time.Millisecond))
 		defer t.Stop()
+		ended := a.context().Done()
 		for {
 			select {
+			case <-ended:
+				return
 			case <-t.C:
 				a.mu.Lock()
 				idle := time.Since(a.lastActivity)

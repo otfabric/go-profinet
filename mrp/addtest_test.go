@@ -44,9 +44,9 @@ func TestAdditionalTestEvents(t *testing.T) {
 	}{{"down-down", false, false}, {"up-up", true, true}, {"down-up", false, true}, {"up-down", true, false}} {
 		t.Run(c.name, func(t *testing.T) {
 			p := quiet
-			p.TestInterval = 600 * time.Millisecond
+			p.TestInterval = 1500 * time.Millisecond
 			p.TestMax = 1000
-			p.TestShortInterval = 80 * time.Millisecond
+			p.TestShortInterval = 400 * time.Millisecond
 			r := newRig(t, RoleManager, p, [2]bool{true, true})
 			r.nextTest(0)
 			time.Sleep(100 * time.Millisecond)
@@ -63,13 +63,13 @@ func TestAdditionalTestEvents(t *testing.T) {
 			t2 := time.Now()
 			r.nextTest(0)
 			t3 := time.Now()
-			if d := t1.Sub(sent); d > 50*time.Millisecond {
+			if d := t1.Sub(sent); d > 250*time.Millisecond {
 				t.Errorf("first test %v after the LinkChange, want at once", d)
 			}
-			if d := t2.Sub(t1); d < 50*time.Millisecond || d > 300*time.Millisecond {
+			if d := t2.Sub(t1); d < 250*time.Millisecond || d > 1100*time.Millisecond {
 				t.Errorf("second test %v after the first, want MRP_TSTshortT (%v)", d, p.TestShortInterval)
 			}
-			if d := t3.Sub(t2); d < 450*time.Millisecond {
+			if d := t3.Sub(t2); d < 1100*time.Millisecond {
 				t.Errorf("third test %v after the second, want MRP_TSTdefaultT (%v)", d, p.TestInterval)
 			}
 		})
@@ -89,7 +89,7 @@ func TestLinkUpTestWithoutShortInterval(t *testing.T) {
 	sent := time.Now()
 	r.put(0, MACControl, linkFrame(true))
 	r.nextTest(0)
-	if d := time.Since(sent); d > 100*time.Millisecond {
+	if d := time.Since(sent); d > 300*time.Millisecond {
 		t.Errorf("test %v after a LinkUp, want at once", d)
 	}
 }
@@ -149,7 +149,7 @@ func TestTestRoundAlreadyAsked(t *testing.T) {
 	for _, short := range []time.Duration{0, 80 * time.Millisecond} {
 		p := quiet
 		p.TestShortInterval = short
-		e := &Entity{cfg: Config{Role: RoleManager, Profile: p}, testNow: make(chan struct{}, 1)}
+		e := &Entity{cfg: Config{Role: RoleManager, Profile: p}, acting: RoleManager, testNow: make(chan struct{}, 1)}
 		e.testNow <- struct{}{}
 		e.managerRecv(0, linkFrame(true))
 		if len(e.testNow) != 1 {

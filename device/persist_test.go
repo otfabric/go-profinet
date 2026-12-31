@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,7 +80,7 @@ func TestPersistState(t *testing.T) {
 		t.Fatalf("%+v", p.IP)
 	}
 	// I&M.
-	if err := d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "pump"; m.IM4.Signature[0] = 9 }); err != nil {
+	if err := d.writeIM(context.Background(), &ar{}, func(m *IMData) { m.IM1.TagFunction = "pump"; m.IM4.Signature[0] = 9 }); err != nil {
 		t.Fatal(err)
 	}
 	if p := stored(t, st, "unit"); p.IM == nil || p.IM.IM1.TagFunction != "pump" || p.IM.IM4[0] != 9 {
@@ -128,7 +129,7 @@ func TestPersistFailures(t *testing.T) {
 	if d.StationName() != "dut" || d.IP() != suite(devIP) || len(d.DHCP()) != 0 {
 		t.Fatalf("changed: %q %s %v", d.StationName(), d.IP(), d.DHCP())
 	}
-	err := d.writeIM(context.Background(), func(m *IMData) { m.IM1.TagFunction = "x" })
+	err := d.writeIM(context.Background(), &ar{}, func(m *IMData) { m.IM1.TagFunction = "x" })
 	var pe *pnio.StatusError
 	if !errors.As(err, &pe) || pe.Status.Code1 != pnio.RWWriteError {
 		t.Fatalf("I&M: %v", err)
@@ -146,7 +147,7 @@ func TestPersistFailures(t *testing.T) {
 	}
 	// Without a store, I&M writes still apply.
 	d2, _ := newNet(t).device(nil)
-	if err := d2.writeIM(context.Background(), func(m *IMData) { m.IM2.Date = "2026-10-28 10:00" }); err != nil {
+	if err := d2.writeIM(context.Background(), &ar{}, func(m *IMData) { m.IM2.Date = "2026-10-28 10:00" }); err != nil {
 		t.Fatal(err)
 	}
 	if err := d2.persist(func(*persisted) {}); err != nil {
@@ -234,5 +235,37 @@ func TestPersistUnchanged(t *testing.T) {
 	}
 	if code := (station{d2}).SetName("plant-2", true); code != dcp.BlockErrorNone || st.saves != 2 {
 		t.Fatalf("changed: %v, %d saves", code, st.saves)
+	}
+}
+
+// TestPersistIMText: the I&M texts are the octets that were written, also
+// after a restart, when they are no UTF-8 (ISO 8859-1 of an engineering
+// tool).
+func TestPersistIMText(t *testing.T) {
+	n := newNet(t)
+	st := store.NewMemory()
+	d, _ := n.device(nil, withStoreCfg(st, "unit"))
+	want := IMData{IM1: pnio.IM1{TagFunction: "K\xfchlung", TagLocation: "Halle 1"}, IM2: pnio.IM2{Date: "2026-12-31 10:00"}, IM3: pnio.IM3{Descriptor: "\xb5m"}}
+	if err := d.writeIM(context.Background(), &ar{}, func(m *IMData) { *m = want }); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Close()
+	d2, _ := newNet(t).device(nil, withStoreCfg(st, "unit"))
+	d2.mu.Lock()
+	got := d2.im
+	d2.mu.Unlock()
+	if got != want {
+		t.Errorf("%+q, want %+q", got, want)
+	}
+	if _, err := (&storedIM{IM4: make([]byte, pnio.IMSignatureLen), Text: [][]byte{{1}}}).data(); err == nil {
+		t.Error("one text of four is taken")
+	}
+}
+
+// TestStoredSNMPErrorHidesTheCommunity: the error of an invalid stored
+// access, which is logged, does not show the community.
+func TestStoredSNMPErrorHidesTheCommunity(t *testing.T) {
+	if err := (&storedSNMP{Control: pnio.SNMPReadWrite + 1, ReadOnly: "s3cret"}).validate(); err == nil || strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("error %v", err)
 	}
 }

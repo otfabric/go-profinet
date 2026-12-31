@@ -4,7 +4,7 @@
 
 .DEFAULT_GOAL := help
 
-.PHONY: gsdml-corpus gsdml-schemas gsdml-schemas-verify gsdml-differential gsdml-generate gsdml-generate-check gsdml-schemas-check help all build examples fmt fmt-check lint lint-ci vet vuln test test-e2e coverage cover coverage-check bench fuzz check clean release-notes-check generate generate-check coverpkg-check l2-test interop interop-images test-interop interop-matrix cross e2e docs-check
+.PHONY: gsdml-corpus gsdml-schemas gsdml-schemas-verify gsdml-differential gsdml-generate gsdml-generate-check gsdml-schemas-check help all build examples fmt fmt-check lint lint-ci vet vuln test test-e2e coverage cover coverage-check bench fuzz check clean release-notes-check generate generate-check coverpkg-check l2-test test-slow-cpu interop interop-images test-interop interop-matrix cross e2e docs-check
 
 help: ## This help
 	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "\033[36m%-30s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -152,6 +152,9 @@ coverpkg-check: ## Fail when CI's coverpkg (.github/workflows/ci.yml) is not COV
 
 l2-test: ## Run the real Layer 2 tests on a veth pair in a privileged container (needs Docker)
 	@scripts/l2-test.sh
+
+test-slow-cpu: ## Run the tests on a quarter of a processor (SLOW_CPUS) in containers (needs Docker)
+	@scripts/slow-cpu-test.sh
 
 # Reference implementations for 'make interop': otfabric/profinet-interop.
 # Its images are built locally (p-net and profinet-py are GPL and are not

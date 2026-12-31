@@ -16,7 +16,7 @@ import (
 // the number was skipped, the peer refused every later PDU as out of
 // sequence and the next Send timed out (the owner then aborted the AR).
 func TestSendAfterTransmitFailure(t *testing.T) {
-	a, b, ea, _ := pair(t, 20*time.Millisecond, 2)
+	a, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	a.ep.SetLinkUp(false)
 	if err := ea.Send(context.Background(), []byte("x")); !errors.Is(err, profinet.ErrLinkDown) {
 		t.Fatalf("send on a down link: %v", err)
@@ -39,7 +39,7 @@ func TestSendAfterTransmitFailure(t *testing.T) {
 // accepted it, stays in sequence; here the cancelled PDU was lost, and the
 // peer receives both in order.
 func TestSendAfterCancelledSend(t *testing.T) {
-	_, b, ea, _ := pair(t, 20*time.Millisecond, 2)
+	_, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	b.ep.SetLinkUp(false)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)
 	defer cancel()
@@ -82,7 +82,7 @@ func TestSendPendingTimeout(t *testing.T) {
 // Send returned, and the retransmission still carries what was sent.
 // Before, the pending PDU aliased the caller's buffer.
 func TestSendPendingOwnsPayload(t *testing.T) {
-	_, b, ea, _ := pair(t, 20*time.Millisecond, 2)
+	_, b, ea, _ := pair(t, 20*time.Millisecond, stallRetries)
 	b.ep.SetLinkUp(false)
 	buf := []byte("abc")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Millisecond)

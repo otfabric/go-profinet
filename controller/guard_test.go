@@ -27,7 +27,7 @@ func TestCallbackFailures(t *testing.T) {
 			c, _ := n.controller()
 			dev, _ := n.device(devIP)
 			var states, alarms atomic.Int32
-			cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(),
+			cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(),
 				OnState: func(_, _ State, _ error) { states.Add(1); fail() },
 				OnAlarm: func(AlarmEvent) { alarms.Add(1); fail() }})
 			if err != nil {
@@ -77,7 +77,7 @@ func TestCloseFromOnState(t *testing.T) {
 			ready := make(chan struct{})
 			var took time.Duration
 			var err error
-			cd, err = c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(),
+			cd, err = c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(),
 				OnState: func(_, to State, _ error) {
 					if to != StateRunning {
 						return
@@ -139,7 +139,7 @@ func TestCloseAbandonsOnAlarm(t *testing.T) {
 		dev, _ := n.device(devIP)
 		var once sync.Once
 		var err error
-		cd, err = c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(),
+		cd, err = c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(),
 			OnAlarm: func(AlarmEvent) {
 				once.Do(func() { close(entered) })
 				appHoldOnAlarm(gate)

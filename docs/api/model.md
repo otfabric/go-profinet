@@ -145,7 +145,7 @@ Submodule returns a plugged submodule.
 func (d *Device) Validate() error
 ```
 
-Validate checks the description: unique slots and subslots (a subslot number is unique in its slot, whatever the submodules' APIs), a DAP with its identity submodule and its submodules in API 0, IO lengths the C\_SDU can carry, records in the user range. Two bounds come before the work on the submodules: at most 1440 plugged submodules, which is what a C\_SDU carries, and at most 16 MiB of parameter records in the plugged submodules together.
+Validate checks the description: unique slots and subslots (a subslot number is unique in its slot, whatever the submodules' APIs), a DAP with its identity submodule and its submodules in API 0, IO lengths the C\_SDU can carry, records in the user range. Two bounds come before the work on the submodules: at most 1440 plugged submodules, which is what a C\_SDU carries, and at most 65 536 parameter records of 16 MiB in the plugged submodules together.
 
 #### func (Device) WithSlots
 
