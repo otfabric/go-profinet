@@ -42,7 +42,9 @@ type Port struct {
 	// readFn is the recvmsg callback of raw.Read, made once (a closure
 	// made per call would escape); its results.
 
-	// The write state, guarded by writeMu, with its callback.
+	// The write state, held by who put a token in writeSem, with its
+	// callback. wtry makes it return with EAGAIN instead of waiting;
+	// stalled is set while the interface takes no frames.
 
 	// The SIOCGIFFLAGS state of LinkUp, guarded by linkMu: struct ifreq
 	// (the name, then the flags, a short, in the union; 40 octets on

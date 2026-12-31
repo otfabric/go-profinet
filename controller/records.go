@@ -168,7 +168,8 @@ type WriteItem struct {
 
 // WriteMultiple writes several records in one call (index 0xE040). It
 // returns the status of each item; err reports a transport failure or a
-// failed call without per-item results. With an allow-list, each item is
+// failed call without a result for each item (the results that came are
+// returned with it). With an allow-list, each item is
 // checked as one OpWrite, and one item it refuses refuses the call.
 func (r *RecordClient) WriteMultiple(ctx context.Context, ar rpc.UUID, items []WriteItem) ([]pnio.Status, error) {
 	carrier := Record{API: 0xFFFFFFFF, Slot: 0xFFFF, Subslot: 0xFFFF, Index: pnio.IndexWriteMultiple}
@@ -224,6 +225,14 @@ func (r *RecordClient) WriteMultiple(ctx context.Context, ar rpc.UUID, items []W
 	}
 	if len(out) > len(items) {
 		return nil, fmt.Errorf("controller: write multiple: %w: %d results for %d items", profinet.ErrMalformed, len(out), len(items))
+	}
+	if len(out) < len(items) {
+		// The statuses that came are returned: which items they are is the
+		// device's order, that of the request.
+		if !st.OK() {
+			return out, &pnio.StatusError{Op: "write multiple", Status: st}
+		}
+		return out, fmt.Errorf("controller: write multiple: %w: %d results for %d items", profinet.ErrMalformed, len(out), len(items))
 	}
 	return out, nil
 }

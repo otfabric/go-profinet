@@ -41,7 +41,8 @@ type storedSNMP struct {
 // community, which every access the device stores has.
 func (s *storedSNMP) validate() error {
 	if s.Control > pnio.SNMPReadWrite || s.ReadOnly == "" {
-		return fmt.Errorf("SNMP access %s with read-only community %q", s.Control, s.ReadOnly)
+		// The community is a secret: the error says only whether there is one.
+		return fmt.Errorf("SNMP access %s, read-only community set: %t", s.Control, s.ReadOnly != "")
 	}
 	return nil
 }

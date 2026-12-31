@@ -110,3 +110,22 @@ func TestSetAllowlistRefusedAbandonedBounded(t *testing.T) {
 		t.Fatalf("after the calls returned: %v, %d calls", err, calls.Load())
 	}
 }
+
+// TestSetAllowlistRefusedNotStarted: a refusal that is not reported,
+// because its context has ended, takes no place of those that are.
+func TestSetAllowlistRefusedNotStarted(t *testing.T) {
+	var calls atomic.Int32
+	e := newAllowEnv(t, ClientOptions{Allowed: &SetAllowlist{Refused: func(SetRefusal) { calls.Add(1) }}})
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range maxRefusedRunning + 1 {
+		_ = e.client.SetName(ended, e.mac, "x", false)
+	}
+	n := calls.Load()
+	if err := e.client.SetName(context.Background(), e.mac, "x", false); !errors.Is(err, profinet.ErrNotAllowed) || calls.Load() != n+1 {
+		t.Errorf("%v, %d calls, %d before", err, calls.Load(), n)
+	}
+	if r := e.client.allow.running.Load(); r != 0 {
+		t.Errorf("%d places are taken", r)
+	}
+}

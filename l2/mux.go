@@ -106,6 +106,8 @@ type Mux struct {
 
 	mu   sync.RWMutex
 	subs []*Subscription
+	// ended is set when run closed the subscriptions: none is added after.
+	ended bool
 
 	received, malformed, unclaimed, overflow, sent atomic.Uint64
 	// handled counts the frames fully processed (counted, dispatched or
@@ -194,7 +196,7 @@ func (m *Mux) run(ctx context.Context) {
 	defer func() {
 		m.mu.Lock()
 		subs := m.subs
-		m.subs = nil
+		m.subs, m.ended = nil, true
 		m.mu.Unlock()
 		for _, s := range subs {
 			s.closeLocal()
@@ -298,14 +300,12 @@ func (m *Mux) subscribe(match Matcher, sel *Selector, queueLen int) (*Subscripti
 		s.free <- i
 	}
 	s.spare = queueLen
-	select {
-	case <-m.done:
-		return nil, fmt.Errorf("l2: subscribe: %w", profinet.ErrClosed)
-	default:
-	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended {
+		return nil, fmt.Errorf("l2: subscribe: %w", profinet.ErrClosed)
+	}
 	m.subs = append(m.subs, s)
-	m.mu.Unlock()
 	return s, nil
 }
 

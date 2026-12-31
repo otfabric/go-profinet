@@ -10,7 +10,7 @@ report the exact status.
 | Sentinel | Meaning |
 |----------|---------|
 | `profinet.ErrClosed` | the controller, device, client, port or mux was closed by the application |
-| `profinet.ErrTimeout` | the peer did not answer in time: a DCP request, an RPC call, an alarm acknowledgement, a consumer watchdog |
+| `profinet.ErrTimeout` | the peer did not answer in time: a DCP request, an RPC call, an alarm acknowledgement, a consumer watchdog; or a raw Ethernet socket had no room for a frame (Linux, 100 ms at most) |
 | `profinet.ErrMalformed` | input that cannot be decoded: a truncated or inconsistent frame, block or document |
 | `profinet.ErrUnsupported` | a service, option, block type or feature that is not provided (here or by the peer) |
 | `profinet.ErrInvalidConfig` | a configuration value a component cannot be built or used with |
@@ -192,7 +192,9 @@ ModuleDiffBlock could not be encoded in 16 bits (Connect, CMRPC out of
 memory: `ErrResourceExhausted`).
 
 Fixed bounds (`ErrResourceExhausted` unless said): a GSDML document of
-more than 1 048 576 elements (`gsdml.Parse`); parameter records of more than
+more than 1 048 576 elements (`gsdml.Parse`); parameter records of more
+than 64 MiB in all device access points together (`gsdml.AnalyzeModels`, in
+the report of the access point); parameter records of more than
 16 MiB in the modules as plugged (`gsdml.ToModel`); a `[Content_Types].xml`
 with more elements than the package model may have (`gsdx.Open`); a DCP
 Identify without `Max` that more than 4096 stations answer (the 4096 are
@@ -200,9 +202,11 @@ returned with the error); an OctetString_S of more than 65535 octets
 (`pnio.DecodeOctetStringS`; one that is no multiple of three is
 `ErrMalformed`). As `ErrInvalidConfig`: a value or status out of range for
 the embedded-status encoders of `pnio` (`EncodeUnsigned8S`, …); a model with more than
-1440 plugged submodules or more than 16 MiB of parameter records in them
+1440 plugged submodules, or more than 65 536 parameter records or 16 MiB
+of them in those submodules
 (`model.Validate`, and so `device.New` and `Controller.AddDevice`); an MRP
-profile with a negative `TestInterval`. As `ErrMalformed`: a GSDML module
+profile with a negative `TestInterval`; DHCP options of a device that do not
+fit an Identify response beside the longest name (`device.New`). As `ErrMalformed`: a GSDML module
 or device access point with more than 1440 submodules, or a Const
 ByteOffset, Ref BitOffset or submodule `API` that is no number, or a VisibleString,
 UTF8String or OctetString Ref default longer than its Length

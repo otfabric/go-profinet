@@ -317,7 +317,10 @@ type Config struct {
 	IPFromDHCP bool
 	// SetDHCP receives a DCP Set of a DHCP option; when it returns
 	// dcp.BlockErrorNone the device reports the new value. nil refuses
-	// every such Set with "option not supported".
+	// every such Set with "option not supported". An option that would no
+	// longer fit an Identify response is refused without a call. A
+	// ResetToFactory returns to the options of DHCP without a call: undo
+	// in Handler.ResetToFactory what SetDHCP did.
 	// It runs for the DCP responder as the Handler's DCP methods do: one
 	// call at a time, on a goroutine of its own, waited for within the
 	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return
@@ -436,7 +439,12 @@ type Device struct {
 	// resetting is set while a DCP ResetToFactory runs: Connects are
 	// refused.
 
+	// epoch counts the name changes and resets: a Connect that one
+	// overtook is refused, as the ARs there were are aborted.
+
 	// frameIDs are the FrameIDs of the output CRs and the AR holding each.
+
+	// inputCRs are the destinations and FrameIDs of the input CRs.
 
 	// diagOwed are the diagnosis alarms of a submodule that were not
 	// delivered (alarms.go, owedDiag).
@@ -447,6 +455,10 @@ type Device struct {
 	// RemoveDiagnosis): each holds it from its change of the diagnoses to
 	// its last alarm, so a controller receives the reports in the order of
 	// the changes. It is not d.mu: the alarms wait for the network.
+
+	// adjustMu orders applyAdjust and endAdjust, after which nothing is
+	// applied. bounded is set once the device made a bridge port a
+	// boundary. Both are guarded by it.
 
 	// afterDiagChange, when set (tests), runs after a diagnosis operation
 	// changed the state and before it reports it.
@@ -564,7 +576,7 @@ The diagnoses of a submodule are a set. A diagnosis is identified by its channel
 
 The diagnosis is recorded even when no AR can receive the alarm (it is then reported as an error matching profinet.ErrInvalidState); a controller that connects later reads it in the ModuleDiffBlock and the diagnosis records.
 
-Diagnosis operations are reported in the order they change the state: AddDiagnosis and RemoveDiagnosis wait, until ctx ends, for the alarms of the previous one (an error of ctx then, nothing recorded). An alarm that is not delivered while the AR lives (no or a refused AlarmAck, ctx ending before the controller's transport acknowledged it, the AR out of the Data state for a while) is owed: the next diagnosis operation of the submodule, an identical AddDiagnosis included, sends it first, so repeating the call retries the report. An alarm the controller received whose AlarmAck ctx did not wait for is not owed: it stays outstanding.
+Diagnosis operations are reported to a controller in the order they change the state: AddDiagnosis and RemoveDiagnosis wait, until ctx ends, for the alarms of the previous one to the same AR (an error of ctx then, nothing recorded). An alarm that is not delivered while the AR lives (no or a refused AlarmAck, ctx ending before the controller's transport acknowledged it, the AR out of the Data state for a while) is owed: the next diagnosis operation of the submodule, an identical AddDiagnosis included, sends it first, so repeating the call retries the report. An alarm the controller received whose AlarmAck ctx did not wait for is not owed: it stays outstanding.
 
 #### func (Device) Close
 
@@ -800,7 +812,10 @@ type Handler interface {
 
 	// ResetToFactory is a DCP request to reset; mode is one of the
 	// dcp.Reset* values. The device then aborts its ARs and resets what
-	// the mode covers. Return an error code to refuse.
+	// the mode covers: until they are gone a controller can still write
+	// (WriteRecord). A reset of the DHCP options the device reports does
+	// not call Config.SetDHCP: undo here what it did. Return an error code
+	// to refuse.
 	ResetToFactory(mode uint16) dcp.BlockError
 
 	// NameChanged and IPChanged report a DCP Set.
@@ -1060,7 +1075,8 @@ type SNMPConfig struct {
 	// communication parameters. The agent stays read-only: with
 	// "read-write" access it accepts both communities and answers every
 	// SetRequest as read-only. A write comes from the AR that owns the
-	// interface submodule, or from an IOSAR; Config.Authorize decides it
+	// interface submodule, from any AR while none owns it, or from an
+	// IOSAR; Config.Authorize decides it
 	// like every record. The layout and the behaviour follow Wireshark and
 	// p-net (snmpadjust.go); PI's Security Class 1 guideline was not
 	// read. false, the default, leaves both records to the Handler, as

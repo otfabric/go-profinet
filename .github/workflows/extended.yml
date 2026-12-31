@@ -1,8 +1,8 @@
 name: Extended
 run-name: "Extended (${{ github.event_name }}) by @${{ github.actor }}"
 
-# Nightly: every fuzz target for five minutes, and the chaos suite with
-# twenty seeds per fault profile. A failing chaos run prints its seed;
+# Nightly: every fuzz target for five minutes, the tests on a quarter of a
+# processor, and the chaos suite with twenty seeds per fault profile. A failing chaos run prints its seed;
 # reproduce it with PROFINET_CHAOS_SEED=<seed> go test -run TestChaos ./e2e.
 
 on:
@@ -36,7 +36,12 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: "1.27.x"
-      - run: make fuzz FUZZTIME=${{ inputs.fuzztime || '5m' }} FUZZSHARD=${{ matrix.shard }}/4
+      - env:
+          FUZZTIME: ${{ inputs.fuzztime || '5m' }}
+          FUZZSHARD: ${{ matrix.shard }}/4
+        run: |
+          case "$FUZZTIME" in ''|*[!0-9smh]*) echo "::error::fuzztime must be a duration such as 5m"; exit 1 ;; esac
+          make fuzz FUZZTIME="$FUZZTIME" FUZZSHARD="$FUZZSHARD"
       - name: Upload the failing inputs
         if: failure()
         uses: actions/upload-artifact@v7
@@ -74,3 +79,16 @@ jobs:
         env:
           GOWORK: "off"
           PROFINET_CHAOS_RUNS: "1"
+
+  # A timeout or an order of events that only a fast machine gives fails
+  # here: each test binary in a container with a quarter of a processor.
+  slow-cpu:
+    name: Slow processor (0.25 CPU)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26.x"
+      - run: make test-slow-cpu

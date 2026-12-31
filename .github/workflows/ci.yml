@@ -9,10 +9,14 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   ci:
+    # Its coverage upload signs in to Codecov with the token; no other job
+    # needs one.
+    permissions:
+      contents: read
+      id-token: write
     uses: otfabric/.github/.github/workflows/go-ci.yml@v3.10.0
     with:
       # otfabric-policy runs in docs.yml, on every pull request and push to main.

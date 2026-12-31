@@ -172,7 +172,8 @@ type Config struct {
 	// Allowed restricts what the controller sends: the Connect, record
 	// reads and writes and Controls of its devices, CheckTopology and
 	// OpenSupervisor, and, through OpDCPSet and DCPBlocks, the DCP Sets
-	// of Controller.DCP (see [Allowlist]). nil restricts nothing. New
+	// of Controller.DCP (see [Allowlist]). It does not see what the
+	// application sends through Controller.RPC. nil restricts nothing. New
 	// keeps a copy. Set it or DCP.Allowed, not both.
 	Allowed *Allowlist
 	// CloseTimeout bounds how long Device.Close and Close wait for
@@ -302,7 +303,7 @@ RPC returns the controller's RPC client.
 ```go
 type Device struct {
 
-	// reparam serializes Reparameterize.
+	// reparam serializes Reparameterize: its holder sent to it.
 
 	// srPrimary is the IOCARSR's primary request, srAck the device's
 	// last redundancy acknowledge (sr.go).
@@ -1005,7 +1006,7 @@ Write writes a record within an AR.
 func (r *RecordClient) WriteMultiple(ctx context.Context, ar rpc.UUID, items []WriteItem) ([]pnio.Status, error)
 ```
 
-WriteMultiple writes several records in one call (index 0xE040). It returns the status of each item; err reports a transport failure or a failed call without per-item results. With an allow-list, each item is checked as one OpWrite, and one item it refuses refuses the call.
+WriteMultiple writes several records in one call (index 0xE040). It returns the status of each item; err reports a transport failure or a failed call without a result for each item (the results that came are returned with it). With an allow-list, each item is checked as one OpWrite, and one item it refuses refuses the call.
 
 ### type RecordClientOptions
 

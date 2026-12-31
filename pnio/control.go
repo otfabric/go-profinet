@@ -326,7 +326,7 @@ func SplitWriteMultiple(b []byte) ([]WriteMultipleItem, error) {
 		if uint64(h.Length) > uint64(len(rest)) {
 			return out, fmt.Errorf("pnio: %w: WriteMultiple record of %d octets exceeds the %d present", profinet.ErrMalformed, h.Length, len(rest))
 		}
-		out = append(out, WriteMultipleItem{Header: h, Data: rest[:h.Length]})
+		out = append(out, WriteMultipleItem{Header: h, Data: rest[:h.Length:h.Length]})
 		b = rest[h.Length:]
 		for len(b) > 0 && (start-len(b))%4 != 0 {
 			if b[0] != 0 {

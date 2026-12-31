@@ -252,6 +252,8 @@ type Package struct {
 	// elements is what is left of the XML elements Open decodes into the
 	// package model; omitted counts the issues beyond maxIssues.
 
+	// resolved is what is left of maxResolvedOctets.
+
 }
 ```
 

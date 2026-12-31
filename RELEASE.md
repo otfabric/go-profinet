@@ -26,6 +26,70 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.35.1
+
+**Date:** 2026-12-31
+**Previous release:** v0.35.0
+
+## Summary
+
+Hardening: resource bounds, the isolation of controllers from each other and
+the lifecycle of what they write to a device. No new API. All users should
+upgrade.
+
+## Changes
+
+### Changed
+
+- **Device:** a DCP reset of all data also takes back what controllers wrote
+  to the ports, the interface and MRP, as p-net's `pf_pdport_reset_all`. A
+  port that passes to another controller starts as at a Connect, and `Close`
+  takes back port boundaries.
+- **Device:** the station is asked before every block of a DCP Set, and again
+  before a name, address or reset takes effect, whether an AR forbids Sets.
+- **Device:** DHCP options that would not fit an Identify response beside the
+  longest name are refused (DCP "resource error"; `ErrInvalidConfig` from
+  `New`).
+- **DCP:** a Set of more than 186 blocks, which cannot be answered, is ignored
+  and counted.
+- **RPC server:** when `MaxActivities` is reached, the idle activity of the
+  host that has most gives way. Its own answers (WORKING, FACK, cached
+  responses) no longer wait for one another. `MaxMessage` bounds a message of
+  one packet too.
+- **Controller:** `WriteMultiple` returns an error, with the statuses that
+  came, when the device answers fewer results than items. A Connect response
+  whose output FrameID is not one of cyclic data is refused.
+  `Reparameterize` that waits for another one ends with its context.
+- **LLDP:** in a full neighbor table a new neighbor takes the place of the one
+  heard from longest ago; before, it was not learned.
+- **AF_PACKET:** a write waits for room at most 100 ms, within its context,
+  and then fails with `ErrTimeout`; the socket receives nothing before it is
+  bound to its interface.
+- **GSDML and models:** more work and memory is bounded: records of all device
+  access points together (`AnalyzeModels`, 64 MiB), 65 536 parameter records
+  in the plugged modules, names, numbers, issues and their texts.
+
+### Fixed
+
+- A Released alarm that arrived while an earlier one of the same submodule was
+  handled was dropped; the newest one is now handled next.
+- I&M1 to I&M3 texts that are no UTF-8 were changed by a restart with
+  `Config.Store`.
+- A subscription made while an `l2.Mux` ended could stay open.
+- MRP: frames and link changes that arrive during a change of role no longer
+  act for the old role.
+
+### Documentation and tests
+
+- New [LIMITS.md](LIMITS.md): every bound, what happens beyond it and its
+  test.
+- `make test-slow-cpu` runs the tests on a quarter of a processor, every night
+  in CI. The late response after a reconnect (contract row L8) is tested.
+- Corrected: the goroutine and deadline of the DCP decision (SECURITY.md), the
+  lifetime of port checks, retransmissions of an executing call.
+
+---
+
 ## v0.35.0
 
 **Date:** 2026-12-31

@@ -118,7 +118,10 @@ type Handler interface {
 
 	// ResetToFactory is a DCP request to reset; mode is one of the
 	// dcp.Reset* values. The device then aborts its ARs and resets what
-	// the mode covers. Return an error code to refuse.
+	// the mode covers: until they are gone a controller can still write
+	// (WriteRecord). A reset of the DHCP options the device reports does
+	// not call Config.SetDHCP: undo here what it did. Return an error code
+	// to refuse.
 	ResetToFactory(mode uint16) dcp.BlockError
 
 	// NameChanged and IPChanged report a DCP Set.

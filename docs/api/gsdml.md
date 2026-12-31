@@ -308,7 +308,7 @@ Module returns the ID of the module plugged in a slot.
 func (c *Configuration) Modules() []ModuleOption
 ```
 
-Modules returns the modules the device access point can use, one per ModuleItemRef, in file order.
+Modules returns the modules the device access point can use, one per ModuleItemRef, in file order. References to one module share its submodules and options; the caller may change the result, not the configuration with it.
 
 #### func (Configuration) Plug
 
@@ -424,7 +424,7 @@ Parse reads a GSDML document. UTF-8 (with or without a byte order mark) and ISO-
 func ParseBytes(data []byte) (*Document, error)
 ```
 
-ParseBytes reads a GSDML document from data. A document with more than 1 048 576 elements is refused with an error matching profinet.ErrResourceExhausted before it is decoded.
+ParseBytes reads a GSDML document from data. A document larger than MaxDocumentSize, or with more than 1 048 576 elements, is refused with an error matching profinet.ErrResourceExhausted before it is decoded.
 
 #### func (Document) Text
 
@@ -591,9 +591,9 @@ AnalyzeModels converts every device access point of a document with ToModel and 
 
 Configurable submodules (UseableSubmodules) are not converted by ToModel, which refuses a required one of the DAP or of a plugged module and leaves a module only in the catalog that needs one out of the catalog. The report lists every one with why (ConfigurableSubmodules, OmitsSubmodules, ModuleReport.Omitted, OmitsModules), so that a converted DAP that leaves something out is told from one that describes all of it.
 
-It is a diagnostic: ToModel stays the conversion to use. A report's Outcome and Err are always ToModel's, and its Model is ToModel's, only for a DAP that converts.
+It is a diagnostic: ToModel stays the conversion to use. A report's Outcome and Err are always ToModel's, and its Model is ToModel's, only for a DAP that converts, with one exception: the reports of one call keep at most 64 MiB of records and slot lists together. A module or a DAP beyond that is not converted and has the outcome resource\_exhausted, though ToModel may convert it.
 
-A module several references name is converted once. It returns an error matching profinet.ErrMalformed for a nil document and for one without device access points.
+A module several references name is converted once, and the models share it. It returns an error matching profinet.ErrMalformed for a nil document and for one without device access points.
 
 #### func (ModelReport) OmitsModules
 

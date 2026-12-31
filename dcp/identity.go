@@ -14,7 +14,8 @@ import (
 )
 
 // Identity is what a device reports about itself in an Identify or Get
-// response: the content of its blocks in typed form.
+// response: the content of its blocks in typed form. The texts are what the
+// peer sent, control characters included: quote them before printing.
 type Identity struct {
 	// MAC is the source address of the response.
 	MAC ethernet.MAC `json:"mac"`

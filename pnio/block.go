@@ -263,7 +263,7 @@ func ReadBlock(b []byte) (RawBlock, []byte, error) {
 	if end > len(b) {
 		return RawBlock{}, nil, fmt.Errorf("pnio: %w: %s of length %d exceeds the %d octets present", profinet.ErrMalformed, h.Type, h.Length, len(b)-4)
 	}
-	return RawBlock{Header: h, Body: b[BlockHeaderLen:end]}, b[end:], nil
+	return RawBlock{Header: h, Body: b[BlockHeaderLen:end:end]}, b[end:], nil
 }
 
 // SplitBlocks decodes a sequence of blocks that fills b exactly.

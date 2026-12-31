@@ -117,7 +117,7 @@ NewAgent starts an agent on mux.
 func (a *Agent) Alias() string
 ```
 
-Alias returns the AliasName derived from the first neighbor, or "" when there is none.
+Alias returns the AliasName derived from the neighbor heard from most recently (Latest), or "" when there is none.
 
 #### func (Agent) Clear
 
@@ -244,7 +244,8 @@ type AgentOptions struct {
 	// LocalTimeout bounds the wait for Local; zero means
 	// DefaultLocalTimeout.
 	LocalTimeout time.Duration
-	// MaxNeighbors bounds the table; zero means 16.
+	// MaxNeighbors bounds the table; zero means 16. In a full table a new
+	// neighbor takes the place of the one heard from longest ago.
 	MaxNeighbors int
 	// OnChange is called after the neighbor table changed: a frame
 	// arrived (new or refreshed information), a neighbor expired or left

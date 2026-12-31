@@ -251,7 +251,7 @@ Open creates and registers an endpoint.
 func (m *Manager) Unknown() uint64
 ```
 
-Unknown returns the number of PDUs for an unknown reference.
+Unknown returns the number of PDUs for an unknown reference, or from another station or endpoint than the reference's peer.
 
 ### type PDU
 

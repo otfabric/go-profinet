@@ -43,3 +43,13 @@ func TestReassemblyMixedDRep(t *testing.T) {
 		t.Fatalf("% x done %v err %v", b, done, err)
 	}
 }
+
+// TestUnfragmentedBound: MaxMessage bounds a message of one packet too.
+func TestUnfragmentedBound(t *testing.T) {
+	if b, ok, err := newReassembly(100).add(&Header{}, make([]byte, 100)); !ok || err != nil || len(b) != 100 {
+		t.Errorf("at the limit: %d octets, %v, %v", len(b), ok, err)
+	}
+	if _, _, err := newReassembly(100).add(&Header{}, make([]byte, 101)); !errors.Is(err, profinet.ErrResourceExhausted) {
+		t.Errorf("one octet more: %v", err)
+	}
+}

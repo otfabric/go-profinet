@@ -239,8 +239,8 @@ type Device struct {
 	cfg DeviceConfig
 
 	mu sync.Mutex
-	// reparam serializes Reparameterize.
-	reparam sync.Mutex
+	// reparam serializes Reparameterize: its holder sent to it.
+	reparam chan struct{}
 	state   State
 	lastErr error
 	mac     ethernet.MAC
@@ -449,6 +449,7 @@ func (c *Controller) AddDevice(cfg DeviceConfig) (*Device, error) {
 	}
 	d := &Device{
 		c:         c,
+		reparam:   make(chan struct{}, 1),
 		cfg:       cfg,
 		srPrimary: cfg.SystemRedundancy != nil && cfg.SystemRedundancy.Primary,
 		outputs:   map[subKey]*ioData{},
@@ -1197,7 +1198,9 @@ func (d *Device) connect(ctx context.Context, id dcp.Identity) (*arState, error)
 		default:
 		}
 	}
-	if a.outFrameID == 0 || a.outFrameID == pnio.FrameIDAssign {
+	// An output FrameID outside the ranges of cyclic data would send the
+	// outputs as another protocol's frames (alarms, DCP).
+	if a.outFrameID < minCyclicFrameID || a.outFrameID > pnio.FrameIDRTC1MCMax {
 		d.c.unregisterAR(a.uuid)
 		return nil, fmt.Errorf("controller: connect %s: %w: no output FrameID", cfg.StationName, profinet.ErrMalformed)
 	}
@@ -1275,6 +1278,10 @@ func (d *Device) properSubmodules(diff *pnio.ModuleDiffBlock) map[subKey]bool {
 	}
 	return proper
 }
+
+// minCyclicFrameID is the first FrameID of cyclic data (RT class 3; see
+// pnio.FrameIDRange).
+const minCyclicFrameID uint16 = 0x0100
 
 func (d *Device) startAlarms(a *arState, localRef, remoteRef uint16, mac ethernet.MAC) error {
 	base := alarm.EndpointConfig{
@@ -1654,8 +1661,12 @@ func (d *Device) Reparameterize(ctx context.Context, params []Parameter) error {
 			return fmt.Errorf("controller: %s: re-parameterize: %w", d.cfg.StationName, err)
 		}
 	}
-	d.reparam.Lock()
-	defer d.reparam.Unlock()
+	select {
+	case d.reparam <- struct{}{}:
+		defer func() { <-d.reparam }()
+	case <-ctx.Done():
+		return fmt.Errorf("controller: %s: re-parameterize: another one runs: %w", d.cfg.StationName, ctx.Err())
+	}
 	if a, err = d.reparamAR(); err != nil {
 		return err
 	}

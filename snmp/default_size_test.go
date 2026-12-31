@@ -27,20 +27,20 @@ func TestDefaultMaxMessageSize(t *testing.T) {
 	}
 }
 
-// TestPortNumberBound: a port of number maxPortNumber has a row in the
+// TestPortNumberBound: a port of number 4096, the largest LldpPortNumber, has a row in the
 // LLDP tables, and one above it has none.
 func TestPortNumberBound(t *testing.T) {
 	for _, tc := range []struct {
 		port int32
 		ok   bool
-	}{{0, false}, {1, true}, {maxPortNumber, true}, {maxPortNumber + 1, false}} {
+	}{{0, false}, {1, true}, {4096, true}, {4097, false}} {
 		if _, _, ok := lldpRowIndex(LLDPRemote{LocalPortNum: tc.port, Index: 1}); ok != tc.ok {
 			t.Errorf("port %d: row %v", tc.port, ok)
 		}
 	}
 }
 
-// TestLengthOctetsBound: a length of maxLengthOctets octets is read, and
+// TestLengthOctetsBound: a length of four octets is read, and
 // one of more is refused whatever its value.
 func TestLengthOctetsBound(t *testing.T) {
 	tlv := func(n int) []byte {
@@ -48,10 +48,10 @@ func TestLengthOctetsBound(t *testing.T) {
 		b[len(b)-1] = 1
 		return append(b, 7)
 	}
-	if _, c, _, err := readTLV(tlv(maxLengthOctets)); err != nil || len(c) != 1 || c[0] != 7 {
+	if _, c, _, err := readTLV(tlv(4)); err != nil || len(c) != 1 || c[0] != 7 {
 		t.Errorf("at the limit: % x, %v", c, err)
 	}
-	if _, _, _, err := readTLV(tlv(maxLengthOctets + 1)); err == nil {
+	if _, _, _, err := readTLV(tlv(5)); err == nil {
 		t.Error("one length octet more is taken")
 	}
 }

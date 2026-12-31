@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/dcp"
@@ -74,6 +76,9 @@ type storedIM struct {
 	IM2 pnio.IM2 `json:"im2"`
 	IM3 pnio.IM3 `json:"im3"`
 	IM4 []byte   `json:"im4"`
+	// Text are the octets of the texts above (function, location, date,
+	// descriptor), when they are no UTF-8, which JSON would replace.
+	Text [][]byte `json:"text,omitempty"`
 }
 
 func toStoredIP(s dcp.IPSuite) *storedIP {
@@ -110,7 +115,14 @@ func (s *storedIP) suite() (dcp.IPSuite, error) {
 }
 
 func toStoredIM(m IMData) *storedIM {
-	return &storedIM{IM1: m.IM1, IM2: m.IM2, IM3: m.IM3, IM4: append([]byte(nil), m.IM4.Signature[:]...)}
+	s := &storedIM{IM1: m.IM1, IM2: m.IM2, IM3: m.IM3, IM4: append([]byte(nil), m.IM4.Signature[:]...)}
+	texts := []string{m.IM1.TagFunction, m.IM1.TagLocation, m.IM2.Date, m.IM3.Descriptor}
+	if !utf8.ValidString(strings.Join(texts, "\x00")) {
+		for _, t := range texts {
+			s.Text = append(s.Text, []byte(t))
+		}
+	}
+	return s
 }
 
 func (s *storedIM) data() (IMData, error) {
@@ -119,6 +131,14 @@ func (s *storedIM) data() (IMData, error) {
 	}
 	m := IMData{IM1: s.IM1, IM2: s.IM2, IM3: s.IM3}
 	copy(m.IM4.Signature[:], s.IM4)
+	switch len(s.Text) {
+	case 0:
+	case 4:
+		m.IM1 = pnio.IM1{TagFunction: string(s.Text[0]), TagLocation: string(s.Text[1])}
+		m.IM2.Date, m.IM3.Descriptor = string(s.Text[2]), string(s.Text[3])
+	default:
+		return IMData{}, fmt.Errorf("I&M1 to I&M3 with %d texts", len(s.Text))
+	}
 	return m, nil
 }
 

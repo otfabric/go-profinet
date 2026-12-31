@@ -75,7 +75,7 @@ func (r *reader) bytes(n int) []byte {
 	if !r.need(n) {
 		return nil
 	}
-	v := r.b[r.off : r.off+n]
+	v := r.b[r.off : r.off+n : r.off+n]
 	r.off += n
 	return v
 }

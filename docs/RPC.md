@@ -33,11 +33,16 @@ srv := rpc.NewServer(conn, true, rpc.ServerOptions{})
 srv.Register(pnio.DeviceInterface, 1, rpc.HandlerFunc(func(ctx context.Context, r *rpc.Request) ([]byte, error) { ... }))
 ```
 
-- **At most once**: a retransmitted request of an executing call is answered
-  WORKING, one of a completed call from the response cache (`ResponseTTL`
-  30 s).
+- **At most once**: a retransmitted request of an executing call is counted
+  and not executed again (a PING is answered WORKING), one of a completed
+  call is answered from the response cache (`ResponseTTL` 30 s).
 - `Workers` (8) handlers run at the same time; `MaxActivities` (64) bound
-  the state the server keeps.
+  the state the server keeps: a new activity takes the place of an idle one
+  of the host that has most, and is rejected with `StatusServerTooBusy`
+  when none is idle.
+- What the server answers by itself (WORKING, FACK, a cached response) is
+  sent beside its receiver, at most 32 at a time: a socket that waits for
+  one peer's hardware address does not hold up the others.
 - `HandlerTimeout` (30 s) bounds a call from when its request is complete:
   a request that finds no worker within it is rejected with
   `StatusServerTooBusy`, and the handler's context ends at it (since

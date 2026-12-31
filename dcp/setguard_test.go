@@ -228,3 +228,25 @@ func TestSetGuardAskedPerBlock(t *testing.T) {
 		t.Errorf("name %q", name)
 	}
 }
+
+// TestSetBlocksBound: a Set of as many blocks as an answer holds is carried
+// out and answered, one of more changes nothing.
+func TestSetBlocksBound(t *testing.T) {
+	e, _ := newGuardTxEnv(t)
+	blocks := func(n int, name string) []Block {
+		bs := []Block{nameBlock(name)}
+		for len(bs) < n {
+			bs = append(bs, Block{ID: 0x0201, HasInfo: true})
+		}
+		return bs
+	}
+	if got := blockErrors(t, e.call(t, e.a, ServiceSet, 1, blocks(maxSetBlocks, "a")...)); len(got) != maxSetBlocks || got[0] != BlockErrorNone {
+		t.Fatalf("%d answers", len(got))
+	}
+	ignored := e.r.Stats().Ignored
+	e.a.send(t, devMAC, &Frame{FrameID: FrameIDGetSet, Service: ServiceSet, Type: TypeRequest, Xid: 2, Blocks: blocks(maxSetBlocks+1, "b")})
+	waitUntil(t, "the Set to be ignored", func() bool { return e.r.Stats().Ignored == ignored+1 })
+	if name := e.st.Identity().NameOfStation; name != "a" {
+		t.Errorf("name %q", name)
+	}
+}

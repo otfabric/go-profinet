@@ -185,7 +185,10 @@ type Config struct {
 	IPFromDHCP bool
 	// SetDHCP receives a DCP Set of a DHCP option; when it returns
 	// dcp.BlockErrorNone the device reports the new value. nil refuses
-	// every such Set with "option not supported".
+	// every such Set with "option not supported". An option that would no
+	// longer fit an Identify response is refused without a call. A
+	// ResetToFactory returns to the options of DHCP without a call: undo
+	// in Handler.ResetToFactory what SetDHCP did.
 	// It runs for the DCP responder as the Handler's DCP methods do: one
 	// call at a time, on a goroutine of its own, waited for within the
 	// Set's deadline (DCPPolicy.SetTimeout). A call that does not return

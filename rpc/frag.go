@@ -104,6 +104,9 @@ func newReassembly(maxMessage int) *reassembly {
 // has arrived.
 func (r *reassembly) add(h *Header, body []byte) ([]byte, bool, error) {
 	if h.Flags1&FlagFrag == 0 {
+		if len(body) > r.max {
+			return nil, false, fmt.Errorf("rpc: %w: message of %d octets, at most %d", profinet.ErrResourceExhausted, len(body), r.max)
+		}
 		return append([]byte(nil), body...), true, nil
 	}
 	// The fragments carry one body marshalled in one representation: a

@@ -74,6 +74,22 @@ func TestHostileConnectResponse(t *testing.T) {
 			r.IOCRs[1].FrameID = 0xFFFF
 			return pnio.Status{}
 		}, true},
+		{"output FrameID of an alarm", func(_ *pnio.ConnectRequest, r *pnio.ConnectResponse) pnio.Status {
+			r.IOCRs[1].FrameID = pnio.FrameIDAlarmHigh
+			return pnio.Status{}
+		}, true},
+		{"output FrameID of the clock", func(_ *pnio.ConnectRequest, r *pnio.ConnectResponse) pnio.Status {
+			r.IOCRs[1].FrameID = 0x00FF
+			return pnio.Status{}
+		}, true},
+		{"output FrameID above cyclic data", func(_ *pnio.ConnectRequest, r *pnio.ConnectResponse) pnio.Status {
+			r.IOCRs[1].FrameID = pnio.FrameIDRTC1MCMax + 1
+			return pnio.Status{}
+		}, true},
+		{"last output FrameID of cyclic data", func(_ *pnio.ConnectRequest, r *pnio.ConnectResponse) pnio.Status {
+			r.IOCRs[1].FrameID = pnio.FrameIDRTC1MCMax
+			return pnio.Status{}
+		}, false},
 		{"alarm data length 0", func(_ *pnio.ConnectRequest, r *pnio.ConnectResponse) pnio.Status {
 			r.AlarmCR.MaxAlarmDataLength = 0
 			return pnio.Status{}
@@ -227,6 +243,21 @@ func TestHostileRecordAnswers(t *testing.T) {
 	if !errors.Is(err, profinet.ErrMalformed) {
 		t.Fatalf("300 results for 1 item: %d results, %v", len(out), err)
 	}
+	// Fewer results than items: those that came, and an error.
+	answer((&pnio.WriteRes{ARUUID: ar, Index: 0x10}).Append(nil))
+	two := []WriteItem{{Record: Record{Index: 0x10}, Data: []byte{1}}, {Record: Record{Index: 0x11}, Data: []byte{1}}}
+	if out, err := rc.WriteMultiple(ctx, ar, two); !errors.Is(err, profinet.ErrMalformed) || len(out) != 1 {
+		t.Fatalf("1 result for 2 items: %d results, %v", len(out), err)
+	}
+	failed := pnio.Status{Code: 0xDF, Decode: 0x80, Code1: 0xB6}
+	f.set(func(f *fakeDev) {
+		f.raw = func(pnio.OpNum, []byte) []byte {
+			return pnio.AppendNDRResponse(nil, order, failed, pnio.DefaultArgsMaximum, (&pnio.WriteRes{ARUUID: ar, Index: pnio.IndexWriteMultiple, Status: failed}).Append(nil))
+		}
+	})
+	if out, err := rc.WriteMultiple(ctx, ar, two); err == nil || len(out) != 1 || !errorsAsStatus(err, failed) {
+		t.Fatalf("refused as a whole: %v, %v", out, err)
+	}
 	// An answer as large as an RPC message.
 	big := make([]byte, rpc.DefaultMaxMessage-pnio.NDRHeaderLen-64)
 	h.Length = uint32(len(big))
@@ -293,4 +324,10 @@ func FuzzControllerServeRPC(f *testing.F) {
 			}
 		}
 	})
+}
+
+// errorsAsStatus reports whether err is the PNIO status want.
+func errorsAsStatus(err error, want pnio.Status) bool {
+	var se *pnio.StatusError
+	return errors.As(err, &se) && se.Status == want
 }

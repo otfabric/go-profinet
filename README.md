@@ -88,7 +88,7 @@ A command-line tool on top of it is
 
 **Comparison:** [go-profinet vs other stacks](#go-profinet-vs-p-net-pnio-rs-profinet-py-and-the-pi-community-stack)
 
-**Docs:** [API.md](API.md) (public API) · [ARCHITECTURE.md](ARCHITECTURE.md) (packages, goroutines, state machines) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (implemented services, conformance and interop matrices) · [ERRORS.md](ERRORS.md) · [OBSERVABILITY.md](OBSERVABILITY.md) · [SECURITY.md](SECURITY.md) · [LIMITATIONS.md](LIMITATIONS.md) · [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASE.md](RELEASE.md) · guides in [docs/](docs/README.md) (controller, device, DCP, LLDP, RPC, cyclic data, diagnostics, GSDML, code generation, testing, coverage, benchmarks)
+**Docs:** [API.md](API.md) (public API) · [ARCHITECTURE.md](ARCHITECTURE.md) (packages, goroutines, state machines) · [INTEROPERABILITY.md](INTEROPERABILITY.md) (implemented services, conformance and interop matrices) · [ERRORS.md](ERRORS.md) · [OBSERVABILITY.md](OBSERVABILITY.md) · [SECURITY.md](SECURITY.md) · [LIMITATIONS.md](LIMITATIONS.md) · [LIMITS.md](LIMITS.md) (resource bounds) · [CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASE.md](RELEASE.md) · guides in [docs/](docs/README.md) (controller, device, DCP, LLDP, RPC, cyclic data, diagnostics, GSDML, code generation, testing, coverage, benchmarks)
 
 ## go-profinet vs p-net, pnio-rs, profinet-py and the PI Community Stack
 

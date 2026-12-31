@@ -431,11 +431,23 @@ func (r *Responder) run(ctx context.Context) {
 // after every Get or Set as p-net does.
 const transactionHold = 3 * time.Second
 
+// maxSetBlocks is the number of blocks of a Set whose answer fits a frame:
+// eight octets for each.
+const maxSetBlocks = MaxDataLen / 8
+
 // startSet hands a Set request to the Set goroutine, unless it falls in
 // another requester's open transaction or another Set runs: it is then
 // refused at once. A retransmission of the Set in progress (same source
 // and transaction ID) is ignored: the Set's answer answers it.
+//
+// A Set of more than maxSetBlocks blocks changes nothing: its answer could
+// not be sent.
 func (r *Responder) startSet(ctx context.Context, src ethernet.MAC, f *Frame) {
+	if len(f.Blocks) > maxSetBlocks {
+		r.ignored.Add(1)
+		r.log.Debugf("dcp: ignore Set of %d blocks from %s: at most %d can be answered", len(f.Blocks), src, maxSetBlocks)
+		return
+	}
 	r.txMu.Lock()
 	inTx := src != r.txSrc && time.Now().Before(r.txUntil)
 	holder := r.txSrc
