@@ -110,6 +110,12 @@ func (d *Device) releaseOwnership(a *ar) {
 		}
 	}
 	d.imgMu.Unlock()
+	// A port starts for its new owner as at that owner's Connect.
+	for _, h := range handed {
+		if h.k.slot == 0 && d.portBySubslot(h.k.subslot) != nil {
+			d.resetPorts(h.a, []uint16{h.k.subslot})
+		}
+	}
 	for _, h := range handed {
 		d.log.Infof("device: submodule %d/%d released by AR %s to AR %s", h.k.slot, h.k.subslot, a.uuid, h.a.uuid)
 		d.queuePlug(h.a, h.k)

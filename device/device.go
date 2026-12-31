@@ -382,8 +382,12 @@ type Device struct {
 	// its last alarm, so a controller receives the reports in the order of
 	// the changes. It is not d.mu: the alarms wait for the network.
 	diagSem chan struct{}
-	// adjustMu orders applyAdjust.
-	adjustMu sync.Mutex
+	// adjustMu orders applyAdjust and endAdjust, after which nothing is
+	// applied. bounded is set once the device made a bridge port a
+	// boundary. Both are guarded by it.
+	adjustMu    sync.Mutex
+	adjustEnded bool
+	bounded     bool
 	// afterDiagChange, when set (tests), runs after a diagnosis operation
 	// changed the state and before it reports it.
 	afterDiagChange func()
@@ -644,6 +648,11 @@ func New(cfg Config) (*Device, error) {
 	if d.storeKey == "" {
 		d.storeKey = DefaultStoreKey
 	}
+	if len(cfg.DHCP) > 0 && !fitsIdentify(station{d}.Identity()) {
+		cancel()
+		d.closeLane(time.Now().Add(closeLibraryTimeout))
+		return nil, fmt.Errorf("device: %w: the DHCP options do not fit an Identify response", profinet.ErrInvalidConfig)
+	}
 	if cfg.Store != nil {
 		if err := checkStoreKey(d.storeKey); err != nil {
 			cancel()
@@ -855,6 +864,7 @@ func (d *Device) Close() error {
 		_ = d.snmpA.Close()
 	}
 	d.closePorts()
+	d.endAdjust()
 	if d.dcpR != nil {
 		// Its goroutine returns once the callback it ran is abandoned.
 		guard.Until(guard.Ran(func() { _ = d.dcpR.Close() }), end)
@@ -996,6 +1006,12 @@ func (s station) RejectSets() bool {
 	d := s.d
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	return d.rejectsSets()
+}
+
+// rejectsSets is RejectSets; mu held. What a Set changes asks it again
+// where it changes: the AR may have come since the responder asked.
+func (d *Device) rejectsSets() bool {
 	for _, a := range d.ars {
 		if a.rejectDCPSet && a.currentState() != ARStateClosed {
 			return true
@@ -1021,10 +1037,18 @@ func (s station) SetName(name string, permanent bool) dcp.BlockError {
 	if !permanent {
 		stored = ""
 	}
-	if err := d.persist(func(p *persisted) { p.Name = &stored }); err != nil {
+	var prev *string
+	if err := d.persist(func(p *persisted) { prev = p.Name; p.Name = &stored }); err != nil {
 		return dcp.BlockErrorResource
 	}
 	d.mu.Lock()
+	if d.rejectsSets() {
+		d.mu.Unlock()
+		if err := d.persist(func(p *persisted) { p.Name = prev }); err != nil {
+			d.log.Warnf("device: restore stored station name: %v", err)
+		}
+		return dcp.BlockErrorSetNotPossible
+	}
 	changed := d.name != name
 	d.name = name
 	var abort []*ar
@@ -1045,12 +1069,14 @@ func (s station) SetName(name string, permanent bool) dcp.BlockError {
 
 func (s station) SetIP(ip dcp.IPSuite, permanent bool) dcp.BlockError {
 	d := s.d
-	d.mu.Lock()
-	if d.ip.Addr != ip.Addr && d.hasIOAR() {
-		d.mu.Unlock()
+	possible := func() bool {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return !d.rejectsSets() && (d.ip.Addr == ip.Addr || !d.hasIOAR())
+	}
+	if !possible() {
 		return dcp.BlockErrorSetNotPossible
 	}
-	d.mu.Unlock()
 	stored := ip
 	if !permanent {
 		stored = dcp.IPSuite{}
@@ -1059,14 +1085,20 @@ func (s station) SetIP(ip dcp.IPSuite, permanent bool) dcp.BlockError {
 	if err := d.persist(func(p *persisted) { prev = p.IP; p.IP = toStoredIP(stored) }); err != nil {
 		return dcp.BlockErrorResource
 	}
+	// A refused Set leaves the stored IP suite as it was.
+	refuse := func() dcp.BlockError {
+		if err := d.persist(func(p *persisted) { p.IP = prev }); err != nil {
+			d.log.Warnf("device: restore stored IP suite: %v", err)
+		}
+		return dcp.BlockErrorSetNotPossible
+	}
+	if !possible() {
+		return refuse()
+	}
 	if d.cfg.ApplyIP != nil {
 		if err := d.cfg.ApplyIP(ip, permanent); err != nil {
 			d.log.Warnf("device: apply IP %s: %v", ip, err)
-			// A refused Set leaves the stored IP suite as it was.
-			if err := d.persist(func(p *persisted) { p.IP = prev }); err != nil {
-				d.log.Warnf("device: restore stored IP suite: %v", err)
-			}
-			return dcp.BlockErrorSetNotPossible
+			return refuse()
 		}
 	}
 	d.mu.Lock()
@@ -1091,6 +1123,10 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 	// Connects are refused until the reset is done; one still running
 	// fails before it adds its AR (epoch), so no AR outlives the reset.
 	d.mu.Lock()
+	if d.rejectsSets() {
+		d.mu.Unlock()
+		return dcp.BlockErrorSetNotPossible
+	}
 	d.resetting = true
 	d.epoch++
 	var abort []*ar
@@ -1109,6 +1145,9 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 	m := mode >> 1
 	resetApp, resetComm := m == 1 || m >= 3, m >= 2
 	resetSNMP := resetComm && d.snmpAdjustable()
+	// All data: what controllers wrote to the ports, the interface and MRP
+	// too, as p-net resets its port data (pf_pdport_reset_all).
+	resetPhysical := m >= 3
 	// Everything is saved at once, and before it is applied.
 	var prev persisted
 	if err := d.persist(func(p *persisted) {
@@ -1169,6 +1208,9 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 		d.applySNMPLocked()
 	}
 	d.mu.Unlock()
+	if resetPhysical {
+		d.resetPhysicalDevice()
+	}
 	if resetComm {
 		d.handler.IPChanged(dcp.IPSuite{}, true)
 		d.handler.NameChanged("", true)

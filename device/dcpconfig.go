@@ -4,6 +4,7 @@ package device
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/dcp"
@@ -25,6 +26,19 @@ func validateDHCP(opts []dcp.DHCPParameter) error {
 	return nil
 }
 
+// fitsIdentify reports whether the identity fits an Identify response,
+// under the longest station name it may be given.
+func fitsIdentify(id dcp.Identity) bool {
+	id.NameOfStation = strings.Repeat("n", maxStationName)
+	// The answer to a Get of everything has the MAC address as well.
+	f := dcp.Frame{Blocks: append(id.Blocks(), dcp.Block{ID: dcp.IPMAC, HasInfo: true, Data: make([]byte, 6)})}
+	_, err := f.AppendTo(nil)
+	return err == nil
+}
+
+// maxStationName is the longest name of station, in octets.
+const maxStationName = 240
+
 // cloneDHCP copies DHCP options, data included.
 func cloneDHCP(opts []dcp.DHCPParameter) []dcp.DHCPParameter {
 	if len(opts) == 0 {
@@ -43,6 +57,11 @@ func (s station) SetDHCP(p dcp.DHCPParameter, permanent bool) dcp.BlockError {
 	d := s.d
 	if d.cfg.SetDHCP == nil {
 		return dcp.BlockErrorOptionUnsupported
+	}
+	id := s.Identity()
+	id.DHCP = setDHCP(id.DHCP, p)
+	if !fitsIdentify(id) {
+		return dcp.BlockErrorResource
 	}
 	var prev []dcp.DHCPParameter
 	if permanent {

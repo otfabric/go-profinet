@@ -162,8 +162,18 @@ func (d *Device) loadState() {
 	if p.IP != nil {
 		d.ip, d.ipDHCP = ip, false
 	}
-	for _, o := range p.DHCP {
-		d.dhcp = setDHCP(d.dhcp, o)
+	if len(p.DHCP) > 0 {
+		id := station{d}.Identity()
+		for _, o := range p.DHCP {
+			id.DHCP = setDHCP(id.DHCP, o)
+		}
+		if fitsIdentify(id) {
+			d.dhcp = id.DHCP
+		} else {
+			// Stored before SetDHCP refused them: the device would not
+			// be found.
+			d.log.Warnf("device: the stored DHCP options do not fit an Identify response: not used")
+		}
 	}
 	if p.IM != nil {
 		d.im = im

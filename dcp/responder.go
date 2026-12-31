@@ -693,12 +693,17 @@ func (r *Responder) handleSet(ctx context.Context, slot *setSlot, src ethernet.M
 			st, failed = r.station, true
 		}
 	}
-	rejecting := failed
-	if g, guarded := st.(SetGuard); guarded && !failed {
-		// RejectSets is the station's: within the deadline too. One that
-		// fails or does not answer in time rejects.
-		rej, err := guardedCall(ctx, r, slot, g.RejectSets)
-		rejecting = rej || err != nil
+	guard, guarded := st.(SetGuard)
+	// rejecting asks the station before every block: a Connect may forbid
+	// Sets while an earlier block is decided or carried out. RejectSets is
+	// the station's: within the deadline too. One that fails or does not
+	// answer in time rejects.
+	rejecting := func(b BlockID) bool {
+		if !guarded || b == CtrlSignal {
+			return false
+		}
+		rej, err := guardedCall(ctx, r, slot, guard.RejectSets)
+		return rej || err != nil
 	}
 	timedOut := false
 	for _, b := range f.Blocks {
@@ -712,7 +717,9 @@ func (r *Responder) handleSet(ctx context.Context, slot *setSlot, src ethernet.M
 			outcome, code = AuditReadOnly, BlockErrorSetNotPossible
 		case failed:
 			outcome, code = AuditRefused, BlockErrorSetNotPossible
-		case rejecting && b.ID != CtrlSignal:
+		case rejecting(b.ID):
+			// The deadline may have ended the question.
+			late = r.expired(ctx)
 			outcome, code = AuditRejectedByAR, BlockErrorSetNotPossible
 		default:
 			code, late = r.authorize(ctx, slot, src, b)

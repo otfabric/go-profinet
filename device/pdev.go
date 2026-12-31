@@ -215,6 +215,9 @@ func (d *Device) writeAdjust(w *ar, q pnio.WriteReq, blk pnio.RawBlock) error {
 func (d *Device) applyAdjust() {
 	d.adjustMu.Lock()
 	defer d.adjustMu.Unlock()
+	if d.adjustEnded {
+		return
+	}
 	d.mu.Lock()
 	noLLDP := make([]bool, len(d.ports))
 	groups := make([][]ethernet.MAC, len(d.ports))
@@ -235,10 +238,27 @@ func (d *Device) applyAdjust() {
 		}
 		if d.cfg.Bridge != nil {
 			d.cfg.Bridge.SetBoundary(i, groups[i])
+			if groups[i] != nil {
+				d.bounded = true
+			}
 		}
 	}
 	if blocked && r != nil {
 		r.StopHello()
+	}
+}
+
+// endAdjust takes the boundaries the device set off the bridge, which is
+// the application's and may outlive the device.
+func (d *Device) endAdjust() {
+	d.adjustMu.Lock()
+	defer d.adjustMu.Unlock()
+	d.adjustEnded = true
+	if !d.bounded {
+		return
+	}
+	for i := range d.ports {
+		d.cfg.Bridge.SetBoundary(i, nil)
 	}
 }
 
@@ -388,6 +408,22 @@ func (d *Device) resetPDev(a *ar, locked map[key]bool) (undo func()) {
 			ports = append(ports, k.subslot)
 		}
 	}
+	return d.resetPorts(a, ports)
+}
+
+// resetPhysicalDevice puts the ports, the interface and MRP back to what
+// the device starts with. No AR is left (ResetToFactory).
+func (d *Device) resetPhysicalDevice() {
+	d.mu.Lock()
+	d.pd.ifAdjust = nil
+	d.mu.Unlock()
+	d.resetPorts(nil, d.portSubslots())
+	d.resetMRP()
+}
+
+// resetPorts removes the checks and adjustments of ports, and the
+// diagnoses they made, for the AR that takes them; undo restores them.
+func (d *Device) resetPorts(a *ar, ports []uint16) (undo func()) {
 	type saved struct {
 		check  *pnio.PDPortDataCheck
 		adjust *pnio.PDPortDataAdjust
@@ -419,7 +455,9 @@ func (d *Device) resetPDev(a *ar, locked map[key]bool) (undo func()) {
 	if len(prev) == 0 {
 		return func() {}
 	}
-	d.log.Debugf("device: AR %s: port checks and adjustments of %#x reset", a.uuid, ports)
+	if a != nil {
+		d.log.Debugf("device: AR %s: port checks and adjustments of %#x reset", a.uuid, ports)
+	}
 	d.applyAdjust()
 	d.pokePDev()
 	return func() {

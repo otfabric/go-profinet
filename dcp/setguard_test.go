@@ -193,3 +193,38 @@ func TestSetGuardRefusedStopEndsNothing(t *testing.T) {
 		t.Fatalf("other requester after the transaction %v", got)
 	}
 }
+
+// closingFake rejects Sets from its first SetName on.
+type closingFake struct{ *guardFake }
+
+func (c closingFake) SetName(name string, permanent bool) BlockError {
+	defer c.reject.Store(true)
+	return c.guardFake.SetName(name, permanent)
+}
+
+// TestSetGuardAskedPerBlock: a station that begins to reject Sets while
+// one is carried out is not changed by the blocks that follow.
+func TestSetGuardAskedPerBlock(t *testing.T) {
+	n := vnet.New(5)
+	defer func() { _ = n.Close() }()
+	ep, err := n.NewEndpoint(vnet.EndpointConfig{MAC: devMAC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := l2.NewMux(ep)
+	defer func() { _ = m.Close() }()
+	st := closingFake{&guardFake{fakeStation: testStation()}}
+	r, err := NewResponder(m, st, ResponderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	e := &txEnv{r: r, st: st.fakeStation, a: newRaw(t, n, ethernet.MAC{2, 0, 0, 0, 0, 0xA1})}
+	got := blockErrors(t, e.call(t, e.a, ServiceSet, 1, nameBlock("first"), nameBlock("second")))
+	if want := []BlockError{BlockErrorNone, BlockErrorSetNotPossible}; !slices.Equal(got, want) {
+		t.Errorf("answers %v, want %v", got, want)
+	}
+	if name := st.Identity().NameOfStation; name != "first" {
+		t.Errorf("name %q", name)
+	}
+}
