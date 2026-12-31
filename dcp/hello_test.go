@@ -13,6 +13,8 @@ import (
 
 	"github.com/otfabric/go-profinet"
 	"github.com/otfabric/go-profinet/ethernet"
+	"github.com/otfabric/go-profinet/l2"
+	"github.com/otfabric/go-profinet/vnet"
 )
 
 // helloVector is a Hello.req built field by field from the layout that
@@ -219,42 +221,55 @@ func TestHelloNeedsNameAndIP(t *testing.T) {
 // TestHelloNoStorm restarts the sequence far faster than its interval, as
 // a flapping link would: the Hellos stay an interval apart.
 func TestHelloNoStorm(t *testing.T) {
-	r, raw, _ := responderEnv(t, testStation(), ResponderOptions{}, devMAC, 0)
-	const interval = 50 * time.Millisecond
-	// Receive concurrently: the arrival times matter.
-	arrivals := make(chan time.Time, 64)
-	go func() {
-		defer close(arrivals)
-		for {
-			_, _, at, ok := recvHello(t, raw, 300*time.Millisecond)
-			if !ok {
-				return
-			}
-			arrivals <- at
+	n := vnet.New(5)
+	defer func() { _ = n.Close() }()
+	// The times at which the Hellos are sent: those of their arrival would
+	// carry the delay of a receiver that is not scheduled at once.
+	sent := make(chan time.Time, 1024)
+	n.AddTap(func(_ *vnet.Endpoint, frame []byte) {
+		ef, err := ethernet.Decode(frame)
+		if err != nil {
+			return
 		}
-	}()
-	stop := time.Now().Add(300 * time.Millisecond)
-	for time.Now().Before(stop) {
+		if f, err := Decode(append([]byte(nil), ef.Payload...)); err == nil && f.Service == ServiceHello {
+			sent <- time.Now()
+		}
+	})
+	ep, err := n.NewEndpoint(vnet.EndpointConfig{MAC: devMAC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := l2.NewMux(ep)
+	defer func() { _ = m.Close() }()
+	r, err := NewResponder(m, testStation(), ResponderOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close() }()
+	const interval = 50 * time.Millisecond
+	start := time.Now()
+	for time.Since(start) < 300*time.Millisecond {
 		if err := r.StartHello(HelloOptions{Count: 1, Interval: interval}); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(2 * time.Millisecond)
 	}
 	r.StopHello()
+	took := time.Since(start)
+	_ = r.Close() // no Hello is sent any more
+	close(sent)
 	var last time.Time
-	n := 0
-	for at := range arrivals {
-		// Arrival times carry the receiver's scheduling delay: a late
-		// first arrival shortens the next gap. A storm would be the 2 ms
-		// of the restarts apart.
+	count := 0
+	for at := range sent {
+		// A storm would be the 2 ms of the restarts apart.
 		if !last.IsZero() && at.Sub(last) < interval/2 {
 			t.Errorf("Hellos %s apart", at.Sub(last))
 		}
 		last = at
-		n++
+		count++
 	}
-	if n == 0 || n > 8 {
-		t.Fatalf("%d Hellos in 300 ms at a 50 ms interval", n)
+	if limit := int(took/interval) + 2; count == 0 || count > limit {
+		t.Fatalf("%d Hellos in %s at a %s interval", count, took, interval)
 	}
 }
 

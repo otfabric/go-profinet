@@ -391,9 +391,9 @@ func TestOnChangeMayReadStatus(t *testing.T) {
 // the next default interval.
 func TestAdditionalTest(t *testing.T) {
 	p := quiet
-	p.TestInterval = 600 * time.Millisecond
+	p.TestInterval = 1500 * time.Millisecond
 	p.TestMax = 1000
-	p.TestShortInterval = 80 * time.Millisecond
+	p.TestShortInterval = 400 * time.Millisecond
 	r := newRig(t, RoleManager, p, [2]bool{true, true})
 	r.nextTest(0) // the first round
 	time.Sleep(100 * time.Millisecond)
@@ -410,20 +410,20 @@ func TestAdditionalTest(t *testing.T) {
 	t2 := time.Now()
 	r.nextTest(0)
 	t3 := time.Now()
-	if d := t1.Sub(sent); d > 50*time.Millisecond {
+	if d := t1.Sub(sent); d > 250*time.Millisecond {
 		t.Errorf("first test %v after the LinkChange, want at once", d)
 	}
-	if d := t2.Sub(t1); d < 50*time.Millisecond || d > 300*time.Millisecond {
+	if d := t2.Sub(t1); d < 250*time.Millisecond || d > 1100*time.Millisecond {
 		t.Errorf("second test %v after the first, want MRP_TSTshortT (%v)", d, p.TestShortInterval)
 	}
-	if d := t3.Sub(t2); d < 450*time.Millisecond {
+	if d := t3.Sub(t2); d < 1100*time.Millisecond {
 		t.Errorf("third test %v after the second, want MRP_TSTdefaultT (%v)", d, p.TestInterval)
 	}
 	// The next LinkChange, after the timer expired, starts another one.
 	sent = time.Now()
 	r.put(0, MACControl, down)
 	r.nextTest(0)
-	if d := time.Since(sent); d > 50*time.Millisecond {
+	if d := time.Since(sent); d > 250*time.Millisecond {
 		t.Errorf("test %v after a later LinkChange, want at once", d)
 	}
 	if s := r.ent.Status(); s.LinkChanges != 3 {

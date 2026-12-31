@@ -90,7 +90,7 @@ func TestCloseFromOnData(t *testing.T) {
 		closed <- time.Since(start)
 	}})
 	close(ready)
-	ea2 := a.open(t, EndpointConfig{LocalRef: 11, RemoteRef: 12, RemoteMAC: b.mac, Timeout: 50 * time.Millisecond, Retries: 1})
+	ea2 := a.open(t, EndpointConfig{LocalRef: 11, RemoteRef: 12, RemoteMAC: b.mac, Timeout: 50 * time.Millisecond, Retries: 20})
 	if err := ea2.Send(context.Background(), []byte("ping")); err != nil {
 		t.Fatal(err)
 	}

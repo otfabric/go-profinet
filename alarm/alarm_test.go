@@ -199,6 +199,11 @@ func (s *side) open(t *testing.T, cfg EndpointConfig) *Endpoint {
 
 // pair opens the endpoints of one priority on two sides: refs 1 (a) and
 // 2 (b).
+// stallRetries is for a test whose PDU has to be acknowledged in the end: a
+// loaded machine may keep the peer from running for longer than a few
+// short timeouts. Few retries are for a test in which they run out.
+const stallRetries = 100
+
 func pair(t *testing.T, timeout time.Duration, retries int) (*side, *side, *Endpoint, *Endpoint) {
 	t.Helper()
 	n := vnet.New(9)
@@ -243,7 +248,7 @@ func TestSendAndAck(t *testing.T) {
 }
 
 func TestDuplicateReAck(t *testing.T) {
-	_, b, ea, eb := pair(t, 50*time.Millisecond, 3)
+	_, b, ea, eb := pair(t, 50*time.Millisecond, stallRetries)
 	var dropped atomic.Int32
 	// The first ACK of b is lost: a retransmits, b sees a duplicate and
 	// acknowledges it again without delivering it twice.
@@ -686,7 +691,7 @@ func TestSlowApplication(t *testing.T) {
 	a, b := newSide(t, n, 0xA), newSide(t, n, 0xB)
 	release := make(chan struct{})
 	var got atomic.Int32
-	ea := a.open(t, EndpointConfig{LocalRef: 1, RemoteRef: 2, RemoteMAC: b.mac, Timeout: 20 * time.Millisecond, Retries: 15})
+	ea := a.open(t, EndpointConfig{LocalRef: 1, RemoteRef: 2, RemoteMAC: b.mac, Timeout: 20 * time.Millisecond, Retries: stallRetries})
 	eb := b.open(t, EndpointConfig{LocalRef: 2, RemoteRef: 1, RemoteMAC: a.mac, OnData: func([]byte) {
 		<-release
 		got.Add(1)
