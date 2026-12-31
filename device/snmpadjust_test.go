@@ -255,8 +255,8 @@ func (s *failAfter) Save(ctx context.Context, key string, v []byte) error {
 }
 
 // TestSNMPAdjustStoreFailure: a write that cannot be saved is an
-// application write error and changes nothing; a reset whose SNMP part
-// cannot be saved is a resource error.
+// application write error and changes nothing; so does a reset that
+// cannot be saved, a resource error.
 func TestSNMPAdjustStoreFailure(t *testing.T) {
 	n := newNet(t)
 	st := &failAfter{Memory: store.NewMemory()}
@@ -271,10 +271,16 @@ func TestSNMPAdjustStoreFailure(t *testing.T) {
 	if !snmpAsk(t, conn, "plant1") {
 		t.Fatal("a failed write changed the access")
 	}
-	// The reset's first save (name, IP) succeeds, the SNMP one fails.
-	st.left.Store(1)
+	// A reset is saved at once: when that fails, nothing is reset.
+	before := (station{d}).Identity()
 	if code := (station{d}).ResetToFactory(dcp.ResetCommunication); code != dcp.BlockErrorResource {
 		t.Fatalf("reset: %v", code)
+	}
+	if after := (station{d}).Identity(); after.NameOfStation != before.NameOfStation || after.IP != before.IP {
+		t.Fatalf("identity after a failed reset: %+v, was %+v", after, before)
+	}
+	if !snmpAsk(t, conn, "plant1") {
+		t.Fatal("a failed reset changed the access")
 	}
 }
 
@@ -301,8 +307,11 @@ func TestSNMPAdjustStoredInvalid(t *testing.T) {
 func TestSNMPAdjustBeforeAgent(t *testing.T) {
 	d := &Device{cfg: Config{SNMP: &SNMPConfig{Community: "public", Adjustable: true}}}
 	d.snmpAdj = &storedSNMP{Control: pnio.SNMPDisabled, ReadOnly: "a"}
-	if err := d.resetSNMP(); err != nil || d.snmpAdj != nil || d.snmpA != nil {
-		t.Fatalf("reset %v %+v", err, d.snmpAdj)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.applySNMPLocked()
+	if d.snmpA != nil || d.snmpAdj == nil {
+		t.Fatalf("access %+v, agent %v", d.snmpAdj, d.snmpA)
 	}
 }
 

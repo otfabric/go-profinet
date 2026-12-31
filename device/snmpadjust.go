@@ -154,14 +154,3 @@ func (d *Device) writeSNMPRecord(ctx context.Context, q pnio.WriteReq, data []by
 	d.log.Infof("device: SNMP access set to %s by CIMSNMPAdjust", next.Control)
 	return true, nil
 }
-
-// resetSNMP returns the SNMP access to the configuration
-// (ResetToFactory of the communication parameters).
-func (d *Device) resetSNMP() error {
-	return d.persistApply(d.ctx, func(p *persisted) { p.SNMP = nil }, func() {
-		d.mu.Lock()
-		d.snmpAdj = nil
-		d.applySNMPLocked()
-		d.mu.Unlock()
-	})
-}

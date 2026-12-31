@@ -357,7 +357,10 @@ type Device struct {
 	// resetting is set while a DCP ResetToFactory runs: Connects are
 	// refused.
 	resetting bool
-	arSeq     uint64
+	// epoch counts the name changes and resets: a Connect that one
+	// overtook is refused, as the ARs there were are aborted.
+	epoch uint64
+	arSeq uint64
 	// frameIDs are the FrameIDs of the output CRs and the AR holding each.
 	frameIDs map[uint16]*ar
 	records  map[recKey][]byte
@@ -1021,6 +1024,7 @@ func (s station) SetName(name string, permanent bool) dcp.BlockError {
 	d.name = name
 	var abort []*ar
 	if changed {
+		d.epoch++
 		for _, a := range d.ars {
 			abort = append(abort, a)
 		}
@@ -1080,9 +1084,10 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 		return code
 	}
 	// Connects are refused until the reset is done; one still running
-	// fails before it adds its AR, so no AR outlives the reset.
+	// fails before it adds its AR (epoch), so no AR outlives the reset.
 	d.mu.Lock()
 	d.resetting = true
+	d.epoch++
 	var abort []*ar
 	for _, a := range d.ars {
 		abort = append(abort, a)
@@ -1098,7 +1103,11 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 	}
 	m := mode >> 1
 	resetApp, resetComm := m == 1 || m >= 3, m >= 2
+	resetSNMP := resetComm && d.snmpAdjustable()
+	// Everything is saved at once, and before it is applied.
+	var prev persisted
 	if err := d.persist(func(p *persisted) {
+		prev = *p
 		if resetApp {
 			p.IM = toStoredIM(IMData{})
 		}
@@ -1106,14 +1115,30 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 			empty := ""
 			p.Name, p.IP, p.DHCP = &empty, toStoredIP(dcp.IPSuite{}), nil
 		}
+		if resetSNMP {
+			// The SNMP access a controller set is a communication
+			// parameter (p-net resets it with them).
+			p.SNMP = nil
+		}
 	}); err != nil {
 		return dcp.BlockErrorResource
 	}
-	if resetComm && d.snmpAdjustable() {
-		// The SNMP access a controller set is a communication parameter
-		// (p-net resets it with them).
-		if err := d.resetSNMP(); err != nil {
-			return dcp.BlockErrorResource
+	if resetComm && d.cfg.ApplyIP != nil {
+		if err := d.cfg.ApplyIP(dcp.IPSuite{}, true); err != nil {
+			d.log.Warnf("device: reset: apply the empty IP suite: %v", err)
+			// A refused reset leaves the stored state as it was.
+			if err := d.persist(func(p *persisted) {
+				if resetApp {
+					p.IM = prev.IM
+				}
+				p.Name, p.IP, p.DHCP = prev.Name, prev.IP, prev.DHCP
+				if resetSNMP {
+					p.SNMP = prev.SNMP
+				}
+			}); err != nil {
+				d.log.Warnf("device: restore the stored state: %v", err)
+			}
+			return dcp.BlockErrorSetNotPossible
 		}
 	}
 	d.mu.Lock()
@@ -1132,12 +1157,15 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 	if resetComm {
 		d.name = ""
 		d.dhcp = cloneDHCP(d.cfg.DHCP)
+		d.ip, d.ipDHCP = dcp.IPSuite{}, false
+	}
+	if resetSNMP {
+		d.snmpAdj = nil
+		d.applySNMPLocked()
 	}
 	d.mu.Unlock()
 	if resetComm {
-		if code := s.SetIP(dcp.IPSuite{}, true); code != dcp.BlockErrorNone {
-			return code
-		}
+		d.handler.IPChanged(dcp.IPSuite{}, true)
 		d.handler.NameChanged("", true)
 	}
 	return dcp.BlockErrorNone

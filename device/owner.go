@@ -55,8 +55,12 @@ func owns(o, a *ar) bool {
 	return o == a || sameSet(o, a)
 }
 
-// setHeir makes an AR the heir of the one it replaces.
+// setHeir makes an AR the heir of the one it replaces. A supervisor AR
+// owns no submodules (claimOwnership) and so inherits none.
 func (d *Device) setHeir(old, heir *ar) {
+	if heir.typ == pnio.ARTypeIOSAR {
+		return
+	}
 	d.imgMu.Lock()
 	old.heir = heir
 	d.imgMu.Unlock()
@@ -65,7 +69,9 @@ func (d *Device) setHeir(old, heir *ar) {
 // releaseOwnership takes an AR's submodules from it: their outputs become
 // invalid and each goes to the AR replacing it (which claims them on its
 // Connect) or else to the earliest other AR that expects it, which is told
-// with a "Released" alarm.
+// with a "Released" alarm. From here on the AR owns nothing and inherits
+// nothing: every AR that may own a submodule gets here once, when it ends
+// or when its Connect fails.
 func (d *Device) releaseOwnership(a *ar) {
 	var handed []handover
 	// The other AR of a set takes the submodules over silently.
@@ -75,6 +81,7 @@ func (d *Device) releaseOwnership(a *ar) {
 		a.heir = heir
 	}
 	delete(d.claimers, a)
+	a.gone = true
 	var others []*ar
 	for o := range d.claimers {
 		others = append(others, o)
@@ -90,7 +97,7 @@ func (d *Device) releaseOwnership(a *ar) {
 			// they are held for the redundancy data hold time.
 			out.iops = pnio.IOxSBad
 		}
-		if h := a.heir; h != nil && h.match[k] {
+		if h := a.heir; h != nil && !h.gone && h.match[k] {
 			d.owner[k] = h
 			continue
 		}
@@ -134,6 +141,10 @@ func (d *Device) queuePlug(a *ar, k key) {
 
 func (d *Device) runPlugs(a *ar) {
 	defer d.wg.Done()
+	// What waits here ends with the AR or with the device.
+	ctx, cancel := context.WithCancel(a.context())
+	defer cancel()
+	defer context.AfterFunc(d.ctx, cancel)()
 	for {
 		a.mu.Lock()
 		if len(a.plugs) == 0 || a.aborting || a.state == ARStateClosed {
@@ -144,7 +155,7 @@ func (d *Device) runPlugs(a *ar) {
 		k := a.plugs[0]
 		a.plugs = a.plugs[1:]
 		a.mu.Unlock()
-		d.plug(a, k)
+		d.plug(ctx, a, k)
 	}
 }
 
@@ -152,7 +163,7 @@ func (d *Device) runPlugs(a *ar) {
 // controller to take it: its PrmEnd (plug), answered with ApplicationReady
 // (plug). A controller that does not answer within the AR's activity
 // timeout keeps the submodule; the next one is worked off.
-func (d *Device) plug(a *ar, k key) {
+func (d *Device) plug(ctx context.Context, a *ar, k key) {
 	// A submodule handed to an AR that is still starting up (released in
 	// the same instant) waits for it to reach Data.
 	deadline := time.Now().Add(a.cmiTimeout)
@@ -162,7 +173,7 @@ func (d *Device) plug(a *ar, k key) {
 			return
 		}
 		select {
-		case <-d.ctx.Done():
+		case <-ctx.Done():
 			return
 		case <-time.After(10 * time.Millisecond):
 		}
@@ -178,7 +189,7 @@ func (d *Device) plug(a *ar, k key) {
 	if !ok {
 		return
 	}
-	actx, cancel := context.WithTimeout(d.ctx, a.cmiTimeout+AlarmAckTimeout)
+	actx, cancel := context.WithTimeout(ctx, a.cmiTimeout+AlarmAckTimeout)
 	seq, err := d.sendAlarmSeq(actx, a, Alarm{Type: pnio.AlarmReleased, Slot: k.slot, Subslot: k.subslot}, m.IdentNumber, sm.IdentNumber)
 	cancel()
 	if err != nil {
@@ -186,7 +197,7 @@ func (d *Device) plug(a *ar, k key) {
 		return
 	}
 	// The controller has its activity timeout from the acknowledgement on.
-	ctx, cancel := context.WithTimeout(d.ctx, a.cmiTimeout)
+	wctx, cancel := context.WithTimeout(ctx, a.cmiTimeout)
 	defer cancel()
 	for {
 		select {
@@ -194,14 +205,14 @@ func (d *Device) plug(a *ar, k key) {
 			if s != seq {
 				continue
 			}
-		case <-ctx.Done():
+		case <-wctx.Done():
 			d.log.Infof("device: AR %s: no PrmEnd (plug) for submodule %d/%d", a.uuid, k.slot, k.subslot)
 			return
 		}
 		break
 	}
 	blk := pnio.ControlBlock{Type: pnio.BlockAppReadyPlugReq, ARUUID: a.uuid, SessionKey: a.sessionKey, Command: pnio.CmdApplicationReady, AlarmSequence: seq}
-	if err := d.callApplicationReady(d.ctx, a, blk); err != nil {
+	if err := d.callApplicationReady(ctx, a, blk); err != nil {
 		d.log.Infof("device: AR %s: ApplicationReady (plug) of submodule %d/%d: %v", a.uuid, k.slot, k.subslot, err)
 	}
 }

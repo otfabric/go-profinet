@@ -50,6 +50,9 @@ type ar struct {
 	// match are the submodules whose expected and real ident match;
 	// which of them the AR owns is in Device.owner.
 	match map[key]bool
+	// gone is set once the AR gave its submodules back (releaseOwnership):
+	// it inherits none any more. Guarded by Device.imgMu.
+	gone bool
 	// seq orders the IOCARs by their Connect: ownership released by one
 	// goes to the earliest other AR that expects the submodule.
 	seq uint64
@@ -570,6 +573,12 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		}
 	}
 
+	// A name change or a reset from here on ends what this Connect asks
+	// for, as it ends the ARs there are.
+	d.mu.Lock()
+	epoch := d.epoch
+	d.mu.Unlock()
+
 	// The application decides before anything of an AR this Connect
 	// replaces is touched and before the Connect holds a reservation.
 	asked, decided := (*ar)(nil), d.cfg.Authorize != nil
@@ -591,7 +600,7 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	}
 
 	d.mu.Lock()
-	if d.closed || d.resetting {
+	if d.closed || d.resetting || d.epoch != epoch {
 		d.mu.Unlock()
 		return fail(pnio.Code1CMRPC, pnio.CMRPCStateConflict)
 	}
@@ -682,6 +691,20 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		a.ctrlPort = int(req.ARRPC.InitiatorRPCServerPort)
 	}
 	_, a.match = d.moduleDiff(req.Expected, nil)
+	// A Connect that fails from here on gives its submodules back, those it
+	// inherited from the AR it replaces included, and the port state it
+	// reset.
+	established := false
+	var undoPDev func() // set for an IOCAR, which resets its ports
+	defer func() {
+		if !established && !iosar {
+			d.releaseOwnership(a)
+			d.srLeave(a)
+			if undoPDev != nil {
+				undoPDev()
+			}
+		}
+	}()
 	if rerun != nil {
 		// The submodules of the replaced AR go to the new one, not to
 		// another controller's.
@@ -697,23 +720,10 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 	if !iosar {
 		locked = d.claimOwnership(a)
 	}
-	var undoPDev func() // set for an IOCAR, which resets its ports
 	if arb.Type == pnio.ARTypeIOCARSingle {
 		undoPDev = d.resetPDev(a, locked)
 	}
 	diff, _ := d.moduleDiff(req.Expected, locked)
-	// A Connect that fails from here on gives its submodules back, and the
-	// port state it reset.
-	established := false
-	defer func() {
-		if !established && !iosar {
-			d.releaseOwnership(a)
-			d.srLeave(a)
-			if undoPDev != nil {
-				undoPDev()
-			}
-		}
-	}()
 
 	resp := &pnio.ConnectResponse{
 		AR: pnio.ARBlockRes{Type: arb.Type, ARUUID: arb.ARUUID, SessionKey: arb.SessionKey, ResponderMAC: d.mux.HardwareAddr(), UDPRTPort: pnio.LT},
@@ -766,9 +776,9 @@ func (d *Device) connect(ctx context.Context, from net.Addr, req *pnio.ConnectRe
 		h(a, connectAbortable)
 	}
 	d.mu.Lock()
-	if d.closed || d.resetting {
-		// Close or a reset ran meanwhile and aborted the ARs it found:
-		// this one ends here, with what it started.
+	if d.closed || d.resetting || d.epoch != epoch {
+		// Close, a reset or a name change ran meanwhile and aborted the
+		// ARs it found: this one ends here, with what it started.
 		d.mu.Unlock()
 		d.abort(a, pnio.AbortDeactivated, false)
 		return fail(pnio.Code1CMRPC, pnio.CMRPCStateConflict)
@@ -1016,8 +1026,11 @@ func (d *Device) watchIdle(a *ar) {
 	d.goTracked(func() {
 		t := time.NewTicker(max(a.cmiTimeout/4, 50*time.Millisecond))
 		defer t.Stop()
+		ended := a.context().Done()
 		for {
 			select {
+			case <-ended:
+				return
 			case <-t.C:
 				a.mu.Lock()
 				idle := time.Since(a.lastActivity)
