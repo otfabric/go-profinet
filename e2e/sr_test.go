@@ -139,7 +139,7 @@ func TestSystemRedundancyGate(t *testing.T) {
 	e := newEnv(t, 322)
 	e.device("sr-off", "192.168.0.10", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "sr-off", Model: testModel(), ReconnectMin: time.Hour,
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "sr-off", Model: testModel(), ReconnectMin: time.Hour,
 		SystemRedundancy: &controller.SRSetting{ARNumber: 1, Primary: true}})
 	if err != nil {
 		t.Fatal(err)
@@ -150,7 +150,7 @@ func TestSystemRedundancyGate(t *testing.T) {
 	if !errors.As(err, &se) || se.Status.Code1 != pnio.Code1ARBlock {
 		t.Fatalf("%v", err)
 	}
-	if _, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "x", Model: testModel(), SystemRedundancy: &controller.SRSetting{ARNumber: 3}}); err == nil {
+	if _, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "x", Model: testModel(), SystemRedundancy: &controller.SRSetting{ARNumber: 3}}); err == nil {
 		t.Fatal("AR number 3 accepted")
 	}
 	if err := cd.SetPrimary(true); err != nil {

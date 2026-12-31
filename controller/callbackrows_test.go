@@ -60,12 +60,12 @@ func TestOnStateBlockedAcrossReconnects(t *testing.T) {
 		var held atomic.Bool
 		in := make(chan struct{})
 		met := &countMetrics{}
-		c, c1b, _, d1, _ := ctrlTwo(t, func(cfg *Config) { cfg.Metrics = met }, DeviceConfig{OnState: func(_, to State, _ error) {
+		c, c1b, _, d1, _ := ctrlTwo(t, func(cfg *Config) { cfg.Metrics = met }, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, OnState: func(_, to State, _ error) {
 			if to == StateOffline && held.CompareAndSwap(false, true) {
 				close(in)
 				appHoldOnState(gate)
 			}
-		}}, DeviceConfig{})
+		}}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 		c1 = c1b
 		const generations = 4
 		for i := range generations {
@@ -213,13 +213,14 @@ func TestCallbacksMayCallOtherAPIs(t *testing.T) {
 			}
 			m := &siteMetrics{at: at}
 			cc, c1, c2, d1, _ := ctrlTwo(t, func(cfg *Config) { cfg.Metrics = m }, DeviceConfig{
+				DataHoldFactor: stallHold, WatchdogFactor: stallHold,
 				OnState: func(_, to State, _ error) {
 					if to == StateRunning {
 						at("OnState")
 					}
 				},
 				OnAlarm: func(AlarmEvent) { at("OnAlarm") },
-			}, DeviceConfig{})
+			}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 			c.Store(cc)
 			c1p.Store(c1)
 			c2p.Store(c2)

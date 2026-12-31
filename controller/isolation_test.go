@@ -125,7 +125,7 @@ func TestOnAlarmDoesNotWithholdTheAck(t *testing.T) {
 	defer close(gate)
 	var once sync.Once
 	_, _, d1, d2 := twoDevices(t, func(*Config) {},
-		DeviceConfig{OnAlarm: func(AlarmEvent) { once.Do(func() { close(in) }); <-gate }}, DeviceConfig{})
+		DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, OnAlarm: func(AlarmEvent) { once.Do(func() { close(in) }); <-gate }}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	if err := sendProcessAlarm(d1, 3*time.Second); err != nil {
 		t.Fatalf("alarm of the device whose OnAlarm blocks: %v", err)
 	}
@@ -144,7 +144,7 @@ func TestOnAlarmDoesNotWithholdTheAck(t *testing.T) {
 func TestMetricsDoNotWithholdTheAck(t *testing.T) {
 	m := newStationHolder("dut1")
 	defer close(m.gate)
-	_, _, d1, d2 := twoDevices(t, func(c *Config) { c.Metrics = m }, DeviceConfig{}, DeviceConfig{})
+	_, _, d1, d2 := twoDevices(t, func(c *Config) { c.Metrics = m }, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	if err := sendProcessAlarm(d1, 3*time.Second); err != nil {
 		t.Fatalf("alarm while Metrics.OnAlarm blocks: %v", err)
 	}
@@ -161,12 +161,12 @@ func TestOnStateDoesNotHoldTheLifecycle(t *testing.T) {
 	gate, in := make(chan struct{}), make(chan struct{})
 	defer close(gate)
 	var once sync.Once
-	c1, c2, d1, d2 := twoDevices(t, func(*Config) {}, DeviceConfig{OnState: func(_, to State, _ error) {
+	c1, c2, d1, d2 := twoDevices(t, func(*Config) {}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, OnState: func(_, to State, _ error) {
 		if to == StateOffline {
 			once.Do(func() { close(in) })
 			<-gate
 		}
-	}}, DeviceConfig{})
+	}}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	ok, st := restarts(c1, d1)
 	entered(t, in, "OnState")
 	if !ok {
@@ -186,7 +186,7 @@ func TestOnStateDoesNotHoldTheLifecycle(t *testing.T) {
 func TestMetricsDoNotHoldTheLifecycle(t *testing.T) {
 	m := newStationHolder("dut1")
 	defer close(m.gate)
-	c1, c2, d1, d2 := twoDevices(t, func(c *Config) { c.Metrics = m }, DeviceConfig{}, DeviceConfig{})
+	c1, c2, d1, d2 := twoDevices(t, func(c *Config) { c.Metrics = m }, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold})
 	ok, st := restarts(c1, d1)
 	entered(t, m.entered, "Metrics.OnStateChange")
 	if !ok {

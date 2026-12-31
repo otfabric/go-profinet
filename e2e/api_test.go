@@ -39,7 +39,7 @@ func TestSubmoduleAPI(t *testing.T) {
 	dev, _ := e.device("dut", "192.168.0.10", apiModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
 	alarms := make(chan controller.AlarmEvent, 4)
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: apiModel(),
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: apiModel(),
 		Parameters: []controller.Parameter{{Slot: 4, Subslot: 2, Index: 0x20, Data: []byte{0, 9}}},
 		OnAlarm:    func(a controller.AlarmEvent) { alarms <- a }})
 	if err != nil {

@@ -109,7 +109,7 @@ func TestSNMPWalk(t *testing.T) {
 	t.Cleanup(func() { _ = dev.Close() })
 	e.device("neighbor", "192.168.0.11", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel()})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel()})
 	if err != nil {
 		t.Fatal(err)
 	}

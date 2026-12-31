@@ -139,7 +139,7 @@ func TestCloseConcurrent(t *testing.T) {
 	if _, ok := c.Device("dut"); ok {
 		t.Fatal("the device is still the controller's")
 	}
-	if _, err := c.AddDevice(DeviceConfig{StationName: "late", Model: testModel()}); !errors.Is(err, profinet.ErrClosed) {
+	if _, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "late", Model: testModel()}); !errors.Is(err, profinet.ErrClosed) {
 		t.Fatalf("AddDevice after Close: %v", err)
 	}
 	if s.left() != 0 {

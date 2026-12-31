@@ -264,7 +264,7 @@ func TestReconnectStorm(t *testing.T) {
 			done := make(chan error, n)
 			for i := range n {
 				go func(i int) {
-					cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: fmt.Sprintf("s%d", i), Model: testModel()})
+					cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: fmt.Sprintf("s%d", i), Model: testModel()})
 					if err != nil {
 						done <- err
 						return

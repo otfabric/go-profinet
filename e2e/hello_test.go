@@ -72,7 +72,7 @@ func (e *env) helloDeviceOn(n *node, name, ip string, mode dcp.HelloMode, opts d
 // slowRetry is a reconnect backoff long enough that only a Hello can
 // explain a fast connection.
 func slowRetry(name string) controller.DeviceConfig {
-	return controller.DeviceConfig{StationName: name, Model: testModel(), ReconnectMin: 20 * time.Second, ReconnectMax: 20 * time.Second}
+	return controller.DeviceConfig{DataHoldFactor: expiryHold, WatchdogFactor: expiryHold, StationName: name, Model: testModel(), ReconnectMin: 20 * time.Second, ReconnectMax: 20 * time.Second}
 }
 
 // TestHelloDiscovery: a device that starts after its controller gave up

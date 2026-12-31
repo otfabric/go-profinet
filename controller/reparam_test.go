@@ -103,7 +103,7 @@ func TestReparameterizeStates(t *testing.T) {
 }
 
 func TestReparameterizeRefused(t *testing.T) {
-	cd, _ := runningWith(t, &prmHandler{fail: true}, DeviceConfig{ReconnectMin: time.Hour})
+	cd, _ := runningWith(t, &prmHandler{fail: true}, DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, ReconnectMin: time.Hour})
 	if err := cd.Reparameterize(context.Background(), nil); !errors.Is(err, profinet.ErrAborted) {
 		t.Fatalf("refused PrmEnd: %v", err)
 	}
@@ -310,7 +310,7 @@ func TestReparameterizeStoppedWhileWaiting(t *testing.T) {
 	n := newNet(t)
 	c, _ := n.controller()
 	dev, _ := n.device(devIP)
-	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel()})
+	cd, err := c.AddDevice(DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel()})
 	if err != nil {
 		t.Fatal(err)
 	}

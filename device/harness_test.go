@@ -559,3 +559,8 @@ func (h *recHandler) WriteRecord(ctx context.Context, r RecordRequest, data []by
 	}
 	return h.NopHandler.WriteRecord(ctx, r, data)
 }
+
+// stallHold is a data hold and watchdog factor (6 s in cycles of 2 ms) that
+// rides out the scheduling stalls of a CI runner; the default does not (see
+// e2e).
+const stallHold = 3000

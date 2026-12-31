@@ -69,7 +69,7 @@ func TestReparameterize(t *testing.T) {
 	h := &stateRec{}
 	dev, _ := e.device("dut", "192.168.0.10", testModel(), h)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(),
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(),
 		Parameters: []controller.Parameter{{Slot: 2, Subslot: 1, Index: 0x10, Data: []byte{0, 1}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -151,7 +151,7 @@ func TestReparameterizeRefused(t *testing.T) {
 	h := &stateRec{failPrm: true}
 	e.device("dut", "192.168.0.10", testModel(), h)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReconnectMin: 100 * time.Millisecond})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), ReconnectMin: 100 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -47,7 +47,7 @@ func running(t *testing.T, e *env, name, ip string, cfg controller.DeviceConfig)
 func TestAlarmsAndDiagnosis(t *testing.T) {
 	e := newEnv(t, 2)
 	alarms := make(chan controller.AlarmEvent, 16)
-	dev, _, cd := running(t, e, "dut", "192.168.0.10", controller.DeviceConfig{OnAlarm: func(a controller.AlarmEvent) { alarms <- a }})
+	dev, _, cd := running(t, e, "dut", "192.168.0.10", controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, OnAlarm: func(a controller.AlarmEvent) { alarms <- a }})
 	ctx := context.Background()
 
 	item := pnio.DiagnosisItem{ChannelNumber: 3, ChannelProperties: pnio.ChanDirInput | 4, ErrorType: pnio.ChannelErrLineBreak}
@@ -245,7 +245,7 @@ func TestModuleDiff(t *testing.T) {
 	exp.Slots[0].Module.IdentNumber = 0x99                                                                                                                                                // wrong module in slot 1
 	exp.Slots[1].Module.Submodules[0].IdentNumber = 0x98                                                                                                                                  // wrong submodule in slot 2
 	exp.Slots = append(exp.Slots, model.Slot{Number: 7, Module: model.Module{Name: "X", IdentNumber: 0x70, Submodules: []model.Submodule{{IdentNumber: 0x71, Subslot: 1, InputLen: 1}}}}) // missing
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: exp})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: exp})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,7 +283,7 @@ func TestIPAssignmentAndRename(t *testing.T) {
 	// The device starts without an IP address.
 	dev, _ := e.device("dut", "", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), IP: suite("192.168.0.20"), AssignIP: true})
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), IP: suite("192.168.0.20"), AssignIP: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestRecovery(t *testing.T) {
 	var states atomic.Int32
 	dev, dn := e.device("dut", "192.168.0.10", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ReconnectMax: 300 * time.Millisecond,
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: expiryHold, WatchdogFactor: expiryHold, StationName: "dut", Model: testModel(), ReconnectMax: 300 * time.Millisecond,
 		OnState: func(_, to controller.State, _ error) {
 			if to == controller.StateRunning {
 				states.Add(1)
@@ -416,7 +416,7 @@ func TestRecovery(t *testing.T) {
 	_ = ctrl.Close()
 	eventually(t, 5*time.Second, "release on controller close", func() bool { return len(dev2.ARs()) == 0 })
 	ctrl2, _ := e.controller("192.168.0.2")
-	cd2, _ := ctrl2.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel()})
+	cd2, _ := ctrl2.AddDevice(controller.DeviceConfig{DataHoldFactor: expiryHold, WatchdogFactor: expiryHold, StationName: "dut", Model: testModel()})
 	waitState(t, cd2, controller.StateRunning, 10*time.Second)
 }
 
@@ -439,7 +439,7 @@ func TestActivityTimeout(t *testing.T) {
 	e := newEnv(t, 9)
 	dev, _ := e.device("dut", "192.168.0.10", testModel(), slowHandler{delay: 5 * time.Second})
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, _ := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: testModel(), ActivityTimeout: 300 * time.Millisecond, ReconnectMin: time.Hour})
+	cd, _ := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), ActivityTimeout: 300 * time.Millisecond, ReconnectMin: time.Hour})
 	waitState(t, cd, controller.StateWaitAppReady, 5*time.Second)
 	waitState(t, cd, controller.StateOffline, 5*time.Second)
 	eventually(t, 3*time.Second, "device abort", func() bool { return len(dev.ARs()) == 0 })
@@ -486,7 +486,7 @@ func TestSecondControllerLocked(t *testing.T) {
 
 func TestResetToFactory(t *testing.T) {
 	e := newEnv(t, 11)
-	dev, _, cd := running(t, e, "dut", "192.168.0.10", controller.DeviceConfig{ReconnectMin: time.Hour})
+	dev, _, cd := running(t, e, "dut", "192.168.0.10", controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, ReconnectMin: time.Hour})
 	ctrl := e.net
 	_ = ctrl
 	c := cd

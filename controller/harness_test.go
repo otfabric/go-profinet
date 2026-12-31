@@ -346,3 +346,8 @@ func wantStatus(t *testing.T, err error, code1, code2 uint8) {
 		t.Fatalf("err %v, want code1 0x%02X code2 0x%02X", err, code1, code2)
 	}
 }
+
+// stallHold is a data hold and watchdog factor (6 s in cycles of the
+// default 4 ms) that rides out the scheduling stalls of a CI runner; the
+// default, 40 ms, does not (see e2e).
+const stallHold = 1500

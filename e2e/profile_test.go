@@ -81,7 +81,7 @@ func TestProfileRecords(t *testing.T) {
 	dev, _ := e.device("dut", "192.168.0.10", profileModel(), h)
 	ctrl, _ := e.controller("192.168.0.1")
 	master := append([]byte{0x80, 0x01, 7, 0x11, 0xFF, 0xFF}, make([]byte, 10)...)
-	cd, err := ctrl.AddDevice(controller.DeviceConfig{StationName: "dut", Model: profileModel(),
+	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: profileModel(),
 		Parameters: []controller.Parameter{
 			{Slot: 4, Subslot: 1, Index: 0xB600, Data: master},
 			{Slot: 4, Subslot: 1, Index: 0xB702, Data: []byte{0x80, 0x01, 2, 9}},
