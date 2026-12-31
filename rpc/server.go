@@ -161,6 +161,8 @@ type Server struct {
 	clock    uint64 // the last value of serverActivity.touched
 
 	sem chan struct{}
+	// replies holds a token for each reply of the reader being sent.
+	replies chan struct{}
 	// x runs the handlers, so that Close waits for them within its bound
 	// and not for the one it is called from.
 	x *guard.Exec
@@ -208,6 +210,7 @@ func NewServer(conn net.PacketConn, owned bool, opts ServerOptions) *Server {
 		handlers: make(map[UUID]registration),
 		acts:     make(map[UUID]*serverActivity),
 		sem:      make(chan struct{}, opts.Workers),
+		replies:  make(chan struct{}, maxReplies),
 		x:        guard.NewExec(),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -352,7 +355,7 @@ func (s *Server) packet(addr net.Addr, h *Header, body []byte) {
 		s.mu.Unlock()
 		if resp != nil {
 			s.retransmits.Add(1)
-			s.write(resp, addr)
+			s.reply(resp, addr)
 			return
 		}
 		s.control(addr, h, t, nil)
@@ -393,7 +396,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 				s.mu.Unlock()
 				s.retransmits.Add(1)
 				if resp != nil {
-					s.write(resp, addr)
+					s.reply(resp, addr)
 				}
 				return
 			case actExecuting:
@@ -438,7 +441,7 @@ func (s *Server) request(addr net.Addr, h *Header, body []byte) {
 		resp := a.resp
 		s.mu.Unlock()
 		s.rejected.Add(1)
-		s.write(resp, addr)
+		s.reply(resp, addr)
 		return
 	}
 	if !ok {
@@ -605,7 +608,28 @@ func (s *Server) control(addr net.Addr, h *Header, t PacketType, body []byte) {
 	if t == TypeFack {
 		rh.FragNum = h.FragNum
 	}
-	s.write([][]byte{single(rh, body)}, addr)
+	s.reply([][]byte{single(rh, body)}, addr)
+}
+
+// maxReplies bounds the replies of the reader being sent at the same time.
+const maxReplies = 32
+
+// reply sends what the reader answers by itself without holding it up: a
+// socket may wait for the peer's hardware address. Beyond maxReplies the
+// reply is dropped, and the peer asks again, as for one lost.
+func (s *Server) reply(pkts [][]byte, addr net.Addr) {
+	select {
+	case s.replies <- struct{}{}:
+	default:
+		s.log.Debugf("rpc: reply to %s dropped: %d are being sent", addr, maxReplies)
+		return
+	}
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer func() { <-s.replies }()
+		s.write(pkts, addr)
+	}()
 }
 
 func (s *Server) write(pkts [][]byte, addr net.Addr) {
