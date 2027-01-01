@@ -26,6 +26,34 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.35.3
+
+**Date:** 2027-01-01
+**Previous release:** v0.35.2
+
+## Summary
+
+No change in behaviour or API: tests that a stalled machine could fail, found
+by a soak of v0.35.2, and a clearer description of `WaitState`.
+
+## Changes
+
+### Documentation
+
+- **Controller:** `Device.WaitState` says that a state that ends by itself
+  (`StateParameterizing`, or `StateOffline` before a reconnect) can pass
+  before the caller runs. `DeviceConfig.OnState` receives every change.
+
+### Tests
+
+- Five tests waited for such a passing state with `WaitState`. They now read
+  the recorded changes, or hold the state until they have seen it.
+- Three tests of the first cyclic frames started their clock after the event
+  they measure, so a stall made the measured time look too short. They now
+  start it before.
+
+---
+
 ## v0.35.2
 
 **Date:** 2027-01-01

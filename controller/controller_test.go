@@ -584,11 +584,13 @@ func TestRunningDevice(t *testing.T) {
 	dev, dn := n.device(devIP)
 	var mu sync.Mutex
 	var trans []State
+	changes := newStateLog()
 	alarms := make(chan AlarmEvent, 8)
 	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), ReconnectMin: 50 * time.Millisecond, ReconnectMax: 100 * time.Millisecond, DataHoldFactor: 100,
 		Parameters: []Parameter{{Slot: 2, Subslot: 1, Index: 0x10, Data: []byte{0, 2}}},
 		OnAlarm:    func(a AlarmEvent) { alarms <- a },
-		OnState: func(_, to State, _ error) {
+		OnState: func(from, to State, err error) {
+			changes.add(from, to, err)
 			mu.Lock()
 			trans = append(trans, to)
 			mu.Unlock()
@@ -678,9 +680,9 @@ func TestRunningDevice(t *testing.T) {
 	}
 	// Link down: the input data hold time expires; then the AR comes
 	// back.
+	changes.reset()
 	dn.ep.SetLinkUp(false)
-	waitState(t, cd, StateOffline, 5*time.Second)
-	if _, err := cd.State(); !errors.Is(err, profinet.ErrTimeout) {
+	if err := changes.wait(t, StateOffline, 5*time.Second); !errors.Is(err, profinet.ErrTimeout) {
 		t.Fatalf("err %v", err)
 	}
 	if s := cd.Stats(); s.Aborts != 1 || s.Consumer.Received == 0 {
@@ -693,9 +695,9 @@ func TestRunningDevice(t *testing.T) {
 	dn.ep.SetLinkUp(true)
 	waitState(t, cd, StateRunning, 10*time.Second)
 	// The device closes: it aborts the AR.
+	changes.reset()
 	_ = dev.Close()
-	waitState(t, cd, StateOffline, 5*time.Second)
-	if _, err := cd.State(); !errors.Is(err, profinet.ErrAborted) {
+	if err := changes.wait(t, StateOffline, 5*time.Second); !errors.Is(err, profinet.ErrAborted) {
 		t.Fatalf("err %v", err)
 	}
 	mu.Lock()

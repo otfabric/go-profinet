@@ -237,6 +237,50 @@ func waitState(t *testing.T, d *controller.Device, s controller.State, timeout t
 	}
 }
 
+// stateLog keeps every state change of a device. WaitState reports the
+// state the device is in when its caller gets to run: one that ends by
+// itself (Parameterizing, Offline before a reconnect) is missed when the
+// machine stalls. Such a state is waited for here.
+type stateLog chan stateChange
+
+type stateChange struct {
+	to  controller.State
+	err error
+}
+
+func newStateLog() stateLog { return make(stateLog, 1024) }
+
+// add is a DeviceConfig.OnState.
+func (l stateLog) add(_, to controller.State, err error) { l <- stateChange{to, err} }
+
+// reset forgets the changes so far. Called after WaitState returned for a
+// state that lasts, it leaves none of the earlier ones.
+func (l stateLog) reset() {
+	for len(l) > 0 {
+		<-l
+	}
+}
+
+// wait returns the error of the first change to s that no earlier call
+// has passed.
+func (l stateLog) wait(t *testing.T, s controller.State, timeout time.Duration) error {
+	t.Helper()
+	end := time.NewTimer(timeout)
+	defer end.Stop()
+	var seen []controller.State
+	for {
+		select {
+		case c := <-l:
+			if c.to == s {
+				return c.err
+			}
+			seen = append(seen, c.to)
+		case <-end.C:
+			t.Fatalf("no change to %s, only to %v", s, seen)
+		}
+	}
+}
+
 // eventually polls cond until it holds or the timeout elapses.
 func eventually(t *testing.T, timeout time.Duration, what string, cond func() bool) {
 	t.Helper()

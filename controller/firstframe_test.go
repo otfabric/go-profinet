@@ -42,11 +42,14 @@ func firstFrameRun(t *testing.T, activity time.Duration) (*Device, *rt.Provider,
 	})
 	hook.RTProviderInline(prov)
 	cb := pnio.ControlBlock{Type: pnio.BlockAppReadyReq, ARUUID: req.AR.ARUUID, SessionKey: req.AR.SessionKey, Command: pnio.CmdApplicationReady}
+	// Taken before the ApplicationReady: a stall after it must not make
+	// the AR's life look shorter than it was.
+	start := time.Now()
 	if st, _, err := f.appReady(c, 34964, cb); err != nil || !st.OK() {
 		t.Fatalf("appready %v %v", st, err)
 	}
 	waitState(t, cd, StateRunning, 5*time.Second)
-	return cd, prov, time.Now()
+	return cd, prov, start
 }
 
 func running(cd *Device) bool {
@@ -107,7 +110,9 @@ func TestInvalidInputFrames(t *testing.T) {
 	ctx := context.Background()
 	prov.Tick(ctx)
 	time.Sleep(600 * time.Millisecond) // the data hold time is 128 ms
-	if !running(cd) {
+	// Past the activity timeout (a stall) the AR may have ended; why it
+	// did is checked below in any case.
+	if r := running(cd); !r && time.Since(start) < time.Second {
 		st, err := cd.State()
 		t.Fatalf("after an invalid input frame the AR ended after %v: %s %v", time.Since(start), st, err)
 	}

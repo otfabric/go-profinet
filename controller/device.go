@@ -546,7 +546,10 @@ func (d *Device) inputFrameID() uint16 {
 	return d.ar.inFrameID
 }
 
-// WaitState waits until the device is in state s.
+// WaitState waits until the device is in state s. A state that ends by
+// itself (StateParameterizing, StateOffline before a reconnect) can pass
+// before the caller runs, and WaitState then waits for the next time;
+// DeviceConfig.OnState receives every change.
 func (d *Device) WaitState(ctx context.Context, s State) error {
 	for {
 		d.mu.Lock()

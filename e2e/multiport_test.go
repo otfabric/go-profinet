@@ -144,7 +144,10 @@ func TestMultiportLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cdB, err := ctrl.AddDevice(cfg("dev-b", controller.PeerCheck{Subslot: model.SubslotPort1, Station: "dev-a", Port: "port-002"}))
+	changesB := newStateLog()
+	cfgB := cfg("dev-b", controller.PeerCheck{Subslot: model.SubslotPort1, Station: "dev-a", Port: "port-002"})
+	cfgB.OnState = changesB.add
+	cdB, err := ctrl.AddDevice(cfgB)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,9 +189,10 @@ func TestMultiportLine(t *testing.T) {
 	}
 
 	// The cable between A and B: B goes, A runs on and sees port 2 down.
+	changesB.reset()
 	a.ports[1].SetLinkUp(false)
 	b.ports[0].SetLinkUp(false)
-	waitState(t, cdB, controller.StateOffline, 10*time.Second)
+	_ = changesB.wait(t, controller.StateOffline, 10*time.Second)
 	eventually(t, 5*time.Second, "A's port 2 down", func() bool {
 		st, c, _ := peerOf(realPorts(t, cdA), 2)
 		return st == uint16(pnio.LinkStateDown) && c == ""
