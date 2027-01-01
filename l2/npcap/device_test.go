@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+//go:build windows
+
 package npcap
 
 import "testing"
