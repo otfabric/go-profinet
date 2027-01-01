@@ -86,10 +86,13 @@ PNIORW 0xA1 ("application write error"), and nothing changes. The device
 saves one change at a time, outside its locks, each call of the store
 bounded by `Config.StoreTimeout` (5 s): a change that comes while another
 is being saved is refused at once (block error 4, PNIORW 0xC2 "resource
-busy"). A save that failed, timed out or panicked may have stored the
+busy"); a ResetToFactory waits for it within the Set's deadline. A save that failed, timed out or panicked may have stored the
 change: the device then reads the store back before the next change, once
 no call of the store still runs, and restores the state it runs with;
-until then changes are refused. `Stats().Store` counts the saves and shows
+until then changes are refused. When no change comes, the device does so by
+itself: after 5 s, then at intervals that double up to a minute, and once in
+`Close`. `Close` also lets a change that is being saved end, within
+`CloseTimeout`, and refuses new ones. `Stats().Store` counts the saves and shows
 whether the store is uncertain. A stored state
 that cannot be read or decoded is logged and reported by `StoreError()`;
 the device then starts from `Config`. `store.Dir` writes each value to a

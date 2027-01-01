@@ -138,7 +138,7 @@ func (d *Device) writePDev(a *ar, q pnio.WriteReq, data []byte) (handled bool, e
 	case pnio.IndexPDPortDataAdjust:
 		return true, d.writeAdjust(a, q, blk)
 	default:
-		return true, d.writeInterfaceAdjust(a, blk)
+		return true, d.writeInterfaceAdjust(a, q, blk)
 	}
 }
 
@@ -158,7 +158,7 @@ func (d *Device) writeCheck(w *ar, q pnio.WriteReq, blk pnio.RawBlock) error {
 		return rwErr(pnio.RWInvalidParameter)
 	}
 	d.mu.Lock()
-	if err := w.live(); err != nil {
+	if err := d.holds(w, q.Slot, q.Subslot); err != nil {
 		d.mu.Unlock()
 		return err
 	}
@@ -190,7 +190,7 @@ func (d *Device) writeAdjust(w *ar, q pnio.WriteReq, blk pnio.RawBlock) error {
 		return rwErr(pnio.RWInvalidParameter)
 	}
 	d.mu.Lock()
-	if err := w.live(); err != nil {
+	if err := d.holds(w, q.Slot, q.Subslot); err != nil {
 		d.mu.Unlock()
 		return err
 	}
@@ -271,13 +271,13 @@ func (d *Device) portSubslots() []uint16 {
 	return out
 }
 
-func (d *Device) writeInterfaceAdjust(w *ar, blk pnio.RawBlock) error {
+func (d *Device) writeInterfaceAdjust(w *ar, q pnio.WriteReq, blk pnio.RawBlock) error {
 	a, err := pnio.DecodePDInterfaceAdjust(blk)
 	if err != nil || a.MultipleInterfaceMode&^pnio.InterfaceModeNameOfDevice != 0 {
 		return rwErr(pnio.RWInvalidParameter)
 	}
 	d.mu.Lock()
-	if err := w.live(); err != nil {
+	if err := d.holds(w, q.Slot, q.Subslot); err != nil {
 		d.mu.Unlock()
 		return err
 	}

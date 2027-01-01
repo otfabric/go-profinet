@@ -162,8 +162,11 @@ type Server struct {
 	clock    uint64 // the last value of serverActivity.touched
 
 	sem chan struct{}
-	// replies holds a token for each reply of the reader being sent.
-	replies chan struct{}
+	// replies holds a token for each reply of the reader being sent,
+	// replying counts them by source (sourceHost; guarded by replyMu).
+	replies  chan struct{}
+	replyMu  sync.Mutex
+	replying map[string]int
 	// x runs the handlers, so that Close waits for them within its bound
 	// and not for the one it is called from.
 	x *guard.Exec
@@ -212,6 +215,7 @@ func NewServer(conn net.PacketConn, owned bool, opts ServerOptions) *Server {
 		acts:     make(map[UUID]*serverActivity),
 		sem:      make(chan struct{}, opts.Workers),
 		replies:  make(chan struct{}, maxReplies),
+		replying: make(map[string]int),
 		x:        guard.NewExec(),
 		ctx:      ctx,
 		cancel:   cancel,
@@ -629,25 +633,57 @@ func (s *Server) control(addr net.Addr, h *Header, t PacketType, body []byte) {
 	s.reply([][]byte{single(rh, body)}, addr)
 }
 
-// maxReplies bounds the replies of the reader being sent at the same time.
-const maxReplies = 32
+// maxReplies bounds the replies of the reader being sent at the same time,
+// maxSourceReplies those to one source (sourceHost): one that cannot be
+// reached leaves room for the others.
+const (
+	maxReplies       = 32
+	maxSourceReplies = 8
+)
 
 // reply sends what the reader answers by itself without holding it up: a
-// socket may wait for the peer's hardware address. Beyond maxReplies the
-// reply is dropped, and the peer asks again, as for one lost.
+// socket may wait for the peer's hardware address. Beyond maxReplies, or
+// maxSourceReplies for its source, the reply is dropped, and the peer asks
+// again, as for one lost. A peer that forges source addresses can still
+// take every place: each address counts for one source.
 func (s *Server) reply(pkts [][]byte, addr net.Addr) {
-	select {
-	case s.replies <- struct{}{}:
-	default:
-		s.log.Debugf("rpc: reply to %s dropped: %d are being sent", addr, maxReplies)
+	host := sourceHost(addr)
+	if !s.takeReply(host) {
+		s.log.Debugf("rpc: reply to %s dropped: %d are being sent, at most %d to one source", addr, len(s.replies), maxSourceReplies)
 		return
 	}
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		defer func() { <-s.replies }()
+		defer s.replied(host)
 		s.write(pkts, addr)
 	}()
+}
+
+// takeReply takes a place for a reply to host, if there is one.
+func (s *Server) takeReply(host string) bool {
+	s.replyMu.Lock()
+	defer s.replyMu.Unlock()
+	if s.replying[host] >= maxSourceReplies {
+		return false
+	}
+	select {
+	case s.replies <- struct{}{}:
+	default:
+		return false
+	}
+	s.replying[host]++
+	return true
+}
+
+// replied gives the place of a reply to host back.
+func (s *Server) replied(host string) {
+	s.replyMu.Lock()
+	defer s.replyMu.Unlock()
+	if s.replying[host]--; s.replying[host] == 0 {
+		delete(s.replying, host)
+	}
+	<-s.replies
 }
 
 func (s *Server) write(pkts [][]byte, addr net.Addr) {

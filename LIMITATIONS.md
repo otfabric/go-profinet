@@ -413,7 +413,11 @@ hands them over, so `netstack` counts such a UDP datagram in
   restart; port, interface and MRP adjustments and user records are not
   stored (the IO controller writes them at every startup), so the
   boundaries and MRP role they set apply again only after the next
-  connect. The semantics of a temporary Set follow p-net's reading of the
+  connect. A change that was refused can be used after a restart when the
+  device had no chance to take it out of the store again: the store failed
+  until the device closed or the process ended, the change took longer than
+  `CloseTimeout`, or `Close` was called from the callback that decides about
+  it. The semantics of a temporary Set follow p-net's reading of the
   CMINA state table, not the (non-public) text itself.
 - Diagnoses (`AddDiagnosis`): the identity of a diagnosis, the update of
   a changed one and the AlarmSpecifier summary follow p-net v2.0.0

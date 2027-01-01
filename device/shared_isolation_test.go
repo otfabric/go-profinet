@@ -159,7 +159,7 @@ func TestWritesOfAnEndedAR(t *testing.T) {
 		t.Errorf("writeAdjust: %v", err)
 	}
 	ifa := pnio.PDInterfaceAdjust{}
-	if err := d.writeInterfaceAdjust(a, port(ifa.Append(nil))); !errors.Is(err, errAREnded) {
+	if err := d.writeInterfaceAdjust(a, q, port(ifa.Append(nil))); !errors.Is(err, errAREnded) {
 		t.Errorf("writeInterfaceAdjust: %v", err)
 	}
 	if len(d.pd.checks)+len(d.pd.adjusts) != 0 || d.pd.ifAdjust != nil {

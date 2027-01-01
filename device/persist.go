@@ -42,7 +42,8 @@ const DefaultStoreKey = "device"
 // refused with "resource error" and the I&M write with "application write
 // error", and nothing changes. One change is saved at a time, outside the
 // device's locks and bounded by Config.StoreTimeout; a change that comes
-// meanwhile is refused at once ("resource error", "resource busy"). A
+// meanwhile is refused at once ("resource error", "resource busy"), but a
+// ResetToFactory waits for it within the deadline of its Set. A
 // failed save leaves the store uncertain until the device has read it
 // back (StoreStats). Values a controller writes at every start
 // (port, interface and MRP adjustments, user records) are not kept.
@@ -227,6 +228,8 @@ type StoreStats struct {
 	// the store may hold the refused change. The next change first reads
 	// the store back, once no save runs any more, and restores the state
 	// the device runs with; until that succeeds, changes are refused.
+	// Without another change the device does so by itself: after 5 s,
+	// then at intervals that double up to a minute, and once in Close.
 	Uncertain bool
 }
 
@@ -258,15 +261,17 @@ func (d *Device) persist(change func(p *persisted)) error {
 // Without a store, change and apply run as they would with one. An error
 // of change refuses the change: nothing is saved and it is returned.
 func (d *Device) persistApply(ctx context.Context, change func(p *persisted) error, apply func()) error {
-	return d.persistDecided(ctx, change, nil, apply)
+	return d.persistDecided(ctx, nil, change, nil, apply)
 }
 
 // persistSet saves what a DCP Set changes and lets the application carry
 // it out. A Set that decide refuses leaves the stored state as it was: no
-// other change is saved between the two.
-func (d *Device) persistSet(change func(p *persisted) error, decide func() dcp.BlockError) dcp.BlockError {
+// other change is saved between the two. A Set that comes while another
+// change is being saved waits for it until wait closes, or is refused at once
+// when wait is nil.
+func (d *Device) persistSet(wait <-chan struct{}, change func(p *persisted) error, decide func() dcp.BlockError) dcp.BlockError {
 	code := dcp.BlockErrorNone
-	err := d.persistDecided(d.ctx, change, func() error {
+	err := d.persistDecided(d.ctx, wait, change, func() error {
 		if code = decide(); code != dcp.BlockErrorNone {
 			return errSetRefused
 		}
@@ -286,8 +291,8 @@ var errSetRefused = errors.New("device: Set refused")
 // had, or is left uncertain until the device has restored it (reconcile),
 // and the error of decide is returned. The change keeps the store until
 // then. decide runs without storeMu and may call the application; what it
-// waits for is bounded.
-func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) error, decide func() error, apply func()) error {
+// waits for is bounded. wait is persistSet's.
+func (d *Device) persistDecided(ctx context.Context, wait <-chan struct{}, change func(p *persisted) error, decide func() error, apply func()) error {
 	d.storeMu.Lock()
 	// decided asks decide without storeMu.
 	decided := func() error {
@@ -312,7 +317,7 @@ func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) e
 		}
 		return nil
 	}
-	if err := d.reserveLocked(ctx); err != nil {
+	if err := d.reserveLocked(ctx, wait); err != nil {
 		d.storeMu.Unlock()
 		return err
 	}
@@ -320,7 +325,7 @@ func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) e
 	p.Version = persistVersion
 	p.DHCP = cloneDHCP(p.DHCP)
 	if err := change(&p); err != nil {
-		d.storeSaving = false
+		d.releaseStoreLocked()
 		d.storeMu.Unlock()
 		return err
 	}
@@ -335,7 +340,7 @@ func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) e
 		if err == nil && apply != nil {
 			apply()
 		}
-		d.storeSaving = false
+		d.releaseStoreLocked()
 		d.storeMu.Unlock()
 		return err
 	}
@@ -343,12 +348,13 @@ func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) e
 	err = d.storeCall(ctx, func(ctx context.Context) error { return d.cfg.Store.Save(ctx, d.storeKey, b) })
 	d.storeMu.Lock()
 	defer d.storeMu.Unlock()
-	defer func() { d.storeSaving = false }()
+	defer d.releaseStoreLocked()
 	if err != nil {
 		d.storeStats.Failed++
 		// A save that never started leaves the store as it was.
 		if !errors.Is(err, errStoreNotRun) {
 			d.storeFenced = true
+			d.retryRestoreLocked()
 		}
 		d.log.Warnf("device: save state %q: %v", d.storeKey, err)
 		return fmt.Errorf("device: save state: %w", err)
@@ -361,6 +367,7 @@ func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) e
 		d.storeMu.Lock()
 		if rerr != nil {
 			d.log.Warnf("device: restore stored state %q: %v", d.storeKey, rerr)
+			d.retryRestoreLocked()
 			return err
 		}
 		d.storeFenced = false
@@ -375,28 +382,159 @@ func (d *Device) persistDecided(ctx context.Context, change func(p *persisted) e
 }
 
 // reserveLocked takes the store for one change, reconciling it first
-// when a failed save left it uncertain. Called with storeMu held, which
-// it releases while it reconciles.
-func (d *Device) reserveLocked(ctx context.Context) error {
-	if d.storeSaving || d.storeFenced && d.storeRunning > 0 {
-		d.storeStats.Busy++
-		return errStoreBusy
+// when a failed save left it uncertain. A store that is taken is waited for
+// until wait closes (nil: not at all). Called with storeMu held, which it
+// releases while it waits and reconciles.
+func (d *Device) reserveLocked(ctx context.Context, wait <-chan struct{}) error {
+	for d.storeClosed || d.storeBusyLocked() {
+		if d.storeClosed || wait == nil || !d.awaitStoreLocked(wait) {
+			d.storeStats.Busy++
+			return errStoreBusy
+		}
 	}
 	d.storeSaving = true
 	if !d.storeFenced {
 		return nil
 	}
-	d.storeMu.Unlock()
-	err := d.reconcile(ctx)
-	d.storeMu.Lock()
-	if err != nil {
-		d.storeSaving = false
+	if err := d.restoreLocked(ctx); err != nil {
+		d.releaseStoreLocked()
 		d.log.Warnf("device: reconcile stored state %q: %v", d.storeKey, err)
 		return fmt.Errorf("device: reconcile stored state: %w", err)
 	}
-	d.storeFenced = false
-	d.storeStats.Reconciled++
 	return nil
+}
+
+// storeBusyLocked reports whether the store is taken: a change is being
+// saved, or a save whose outcome is unknown still runs.
+func (d *Device) storeBusyLocked() bool {
+	return d.storeSaving || d.storeFenced && d.storeRunning > 0
+}
+
+// awaitStoreLocked waits until the store may have become free, or end
+// closes (false, also when both happened: the Set that waited was answered
+// by then). Called with storeMu held, which it releases meanwhile.
+func (d *Device) awaitStoreLocked(end <-chan struct{}) bool {
+	if d.storeFreed == nil {
+		d.storeFreed = make(chan struct{})
+	}
+	freed := d.storeFreed
+	d.storeMu.Unlock()
+	select {
+	case <-freed:
+	case <-end:
+	}
+	d.storeMu.Lock()
+	select {
+	case <-end:
+		return false
+	default:
+		return true
+	}
+}
+
+// storeFreedLocked wakes who waits for the store.
+func (d *Device) storeFreedLocked() {
+	if d.storeFreed != nil {
+		close(d.storeFreed)
+		d.storeFreed = nil
+	}
+}
+
+// releaseStoreLocked gives back what reserveLocked took.
+func (d *Device) releaseStoreLocked() {
+	d.storeSaving = false
+	d.storeFreedLocked()
+}
+
+// restoreLocked reconciles an uncertain store. The caller holds the
+// reservation and storeMu, which it releases meanwhile.
+func (d *Device) restoreLocked(ctx context.Context) error {
+	d.storeMu.Unlock()
+	err := d.reconcile(ctx)
+	d.storeMu.Lock()
+	if err == nil {
+		d.storeFenced = false
+		d.storeStats.Reconciled++
+	}
+	return err
+}
+
+// The intervals at which the device restores an uncertain store when no
+// change does: the first, doubled up to the last.
+const (
+	firstStoreRetry = 5 * time.Second
+	lastStoreRetry  = time.Minute
+)
+
+// retryRestoreLocked starts the goroutine that restores an uncertain store,
+// unless it runs: a refused change would otherwise stay in the store until
+// the next one, and a restart would use it.
+func (d *Device) retryRestoreLocked() {
+	if d.storeRetrying || d.storeClosed {
+		return
+	}
+	// Close sets storeClosed before it waits for wg.
+	d.storeRetrying = true
+	d.wg.Add(1)
+	go d.retryRestore(d.storeRetry)
+}
+
+func (d *Device) retryRestore(every time.Duration) {
+	defer d.wg.Done()
+	t := time.NewTimer(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-t.C:
+		case <-d.ctx.Done():
+			return
+		}
+		if d.restoreIdle(d.ctx) {
+			return
+		}
+		every = min(2*every, lastStoreRetry)
+		t.Reset(every)
+	}
+}
+
+// restoreIdle restores an uncertain store nobody uses, and reports whether
+// the retries end.
+func (d *Device) restoreIdle(ctx context.Context) bool {
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	if d.storeFenced && !d.storeClosed && !d.storeBusyLocked() {
+		d.storeSaving = true
+		if err := d.restoreLocked(ctx); err != nil {
+			d.log.Warnf("device: restore stored state %q: %v", d.storeKey, err)
+		}
+		d.releaseStoreLocked()
+	}
+	d.storeRetrying = d.storeFenced && !d.storeClosed
+	return !d.storeRetrying
+}
+
+// closeStore lets the change in progress end before the device's callbacks
+// stop, so that the store does not keep one the application then refuses,
+// and restores an uncertain store. It waits until end; the changes that
+// come are refused (Close set storeClosed).
+func (d *Device) closeStore(end time.Time) {
+	ctx, cancel := context.WithDeadline(d.ctx, end)
+	defer cancel()
+	d.storeMu.Lock()
+	defer d.storeMu.Unlock()
+	for d.storeSaving {
+		if !d.awaitStoreLocked(ctx.Done()) {
+			return
+		}
+	}
+	if !d.storeFenced || d.storeRunning > 0 {
+		return
+	}
+	d.storeSaving = true
+	if err := d.restoreLocked(ctx); err != nil {
+		d.log.Warnf("device: restore stored state %q: %v; a restart may use a change that was refused", d.storeKey, err)
+	}
+	d.releaseStoreLocked()
 }
 
 // reconcile reads the store back after a failed save and, when it does
@@ -454,6 +592,7 @@ func (d *Device) storeCall(rctx context.Context, f func(ctx context.Context) err
 		defer func() {
 			d.storeMu.Lock()
 			d.storeRunning--
+			d.storeFreedLocked()
 			d.storeMu.Unlock()
 		}()
 		return f(ctx)

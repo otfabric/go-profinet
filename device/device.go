@@ -332,7 +332,11 @@ type Device struct {
 	// loaded it), storeErr why it was not used. storeSaving is the
 	// reservation of the change being saved, storeFenced is set while a
 	// failed save left the store uncertain, storeRunning counts the calls
-	// of the store still running (abandoned ones included).
+	// of the store still running (abandoned ones included). storeFreed,
+	// when somebody waits for the store, is closed once it may be free;
+	// storeClosed is set by Close: no change is saved any more.
+	// storeRetrying is set while the goroutine runs that restores an
+	// uncertain store, first after storeRetry.
 	storeKey     string
 	storeMu      sync.Mutex
 	stored       persisted
@@ -341,7 +345,12 @@ type Device struct {
 	storeSaving  bool
 	storeFenced  bool
 	storeRunning int
-	storeStats   StoreStats
+	storeFreed   chan struct{}
+	storeClosed  bool
+
+	storeRetrying bool
+	storeRetry    time.Duration
+	storeStats    StoreStats
 
 	// mu guards the station state and the ARs.
 	mu   sync.Mutex
@@ -595,6 +604,7 @@ func New(cfg Config) (*Device, error) {
 		rpcPort:    rpcPort,
 		log:        log,
 		dcpFx:      fx,
+		storeRetry: firstStoreRetry,
 		lane:       lane,
 		obs:        obs,
 		sec:        sec,
@@ -795,6 +805,11 @@ func (d *Device) startHello() {
 // nothing. Should library work overrun the end time, Close returns
 // nonetheless and that work ends on its own goroutine.
 //
+// A change that Config.Store is saving ends within the first bound as well,
+// with the application's decision about it, new ones are refused, and a
+// store left uncertain is restored (StoreStats.Uncertain), unless Close is
+// called from a callback.
+//
 // Close may be called from a Handler method or another callback, and
 // from a goroutine one started. It does not wait for the callback it is
 // called from: called from a Handler method, a decision or a Store call
@@ -819,8 +834,12 @@ func (d *Device) Close() error {
 		ars = append(ars, a)
 	}
 	d.mu.Unlock()
+	d.storeMu.Lock()
+	d.storeClosed = true
+	d.storeFreedLocked()
+	d.storeMu.Unlock()
 	// Called from a callback, Close does not wait for it.
-	d.exec.Excuse()
+	own := d.exec.Excuse()
 	dones := make([]<-chan struct{}, 0, len(ars))
 	for _, a := range ars {
 		if done := d.requestAbort(a, pnio.AbortDeactivated, true); done != nil {
@@ -842,6 +861,12 @@ func (d *Device) Close() error {
 		}
 	}
 	if inTime {
+		inTime = guard.Until(d.exec.Quiet(), appEnd)
+	}
+	if inTime && !own {
+		// The change being saved may be that of the callback Close is
+		// called from: then it is not waited for.
+		d.closeStore(appEnd)
 		inTime = guard.Until(d.exec.Quiet(), appEnd)
 	}
 	if inTime {
@@ -1113,7 +1138,7 @@ func (s station) SetIP(ip dcp.IPSuite, permanent bool) dcp.BlockError {
 		stored = dcp.IPSuite{}
 	}
 	// A refused Set leaves the stored IP suite as it was.
-	code := d.persistSet(func(p *persisted) error { p.IP = toStoredIP(stored); return nil }, func() dcp.BlockError {
+	code := d.persistSet(nil, func(p *persisted) error { p.IP = toStoredIP(stored); return nil }, func() dcp.BlockError {
 		if d.cfg.ApplyIP != nil {
 			if err := d.cfg.ApplyIP(ip, permanent); err != nil {
 				d.log.Warnf("device: apply IP %s: %v", ip, err)
@@ -1177,8 +1202,12 @@ func (s station) ResetToFactory(mode uint16) dcp.BlockError {
 	m := mode >> 1
 	resetApp, resetComm := m == 1 || m >= 3, m >= 2
 	resetSNMP := resetComm && d.snmpAdjustable()
-	// Everything is saved at once, and before it is applied.
-	code = d.persistSet(func(p *persisted) error {
+	// Everything is saved at once, and before it is applied. The
+	// application was reset already: a change still being saved, of an AR
+	// that just ended, is waited for within the Set's deadline.
+	wait, cancel := d.dcpFx.context()
+	defer cancel()
+	code = d.persistSet(wait.Done(), func(p *persisted) error {
 		if resetApp {
 			p.IM = toStoredIM(IMData{})
 		}

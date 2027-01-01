@@ -444,7 +444,8 @@ type Server struct {
 
 	// the last value of serverActivity.touched
 
-	// replies holds a token for each reply of the reader being sent.
+	// replies holds a token for each reply of the reader being sent,
+	// replying counts them by source (sourceHost; guarded by replyMu).
 
 	// x runs the handlers, so that Close waits for them within its bound
 	// and not for the one it is called from.

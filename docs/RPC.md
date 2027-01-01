@@ -42,8 +42,10 @@ srv.Register(pnio.DeviceInterface, 1, rpc.HandlerFunc(func(ctx context.Context, 
   peer that forges many addresses), and is rejected with `StatusServerTooBusy`
   when none is idle.
 - What the server answers by itself (WORKING, FACK, a cached response) is
-  sent beside its receiver, at most 32 at a time: a socket that waits for
-  one peer's hardware address does not hold up the others.
+  sent beside its receiver, at most 32 at a time and 8 to one source (an IPv4
+  address or an IPv6 /64): a socket that waits for one peer's hardware address
+  does not hold up the others. Forged source addresses can still take all 32.
+  What finds no place is not sent, and the peer asks again.
 - `HandlerTimeout` (30 s) bounds a call from when its request is complete:
   a request that finds no worker within it is rejected with
   `StatusServerTooBusy`, and the handler's context ends at it (since

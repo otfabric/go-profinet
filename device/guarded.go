@@ -128,6 +128,15 @@ type dcpEffects struct {
 // still runs.
 func (fx *dcpEffects) busy() bool { return fx.running.Load() > 0 }
 
+// context returns the context of the Set request in progress, or one that
+// ends after bound.
+func (fx *dcpEffects) context() (context.Context, context.CancelFunc) {
+	if p := fx.set.Load(); p != nil {
+		return *p, func() {}
+	}
+	return context.WithTimeout(context.Background(), fx.bound)
+}
+
 // call runs f, a DCP Set callback, within fx's bound. It returns
 // errDCPBusy without calling f while another still runs, and otherwise
 // the errors of guard.Exec.Call: guard.ErrAbandoned past the bound.
@@ -136,14 +145,8 @@ func (fx *dcpEffects) call(f func()) error {
 		fx.running.Add(-1)
 		return errDCPBusy
 	}
-	var ctx context.Context
-	if p := fx.set.Load(); p != nil {
-		ctx = *p
-	} else {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(context.Background(), fx.bound)
-		defer cancel()
-	}
+	ctx, cancel := fx.context()
+	defer cancel()
 	err := fx.x.Call(ctx.Done(), func() {
 		defer fx.running.Add(-1)
 		f()

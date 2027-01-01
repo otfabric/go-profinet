@@ -432,7 +432,7 @@ func (d *Device) mrpDomainMismatch(subslot uint16, peer lldp.Neighbor, found boo
 // writeMRPCheck serves a write of PDInterfaceMrpDataCheck: version 1.0
 // (one MRP instance), the device's own domain, and no check but the
 // MRP_DomainUUID one.
-func (d *Device) writeMRPCheck(w *ar, st *mrpState, data []byte) error {
+func (d *Device) writeMRPCheck(w *ar, q pnio.WriteReq, st *mrpState, data []byte) error {
 	blk, err := oneBlock(data)
 	if err != nil {
 		return err
@@ -455,7 +455,7 @@ func (d *Device) writeMRPCheck(w *ar, st *mrpState, data []byte) error {
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
 	d.mu.Lock()
-	if err := w.live(); err != nil {
+	if err := d.holds(w, q.Slot, q.Subslot); err != nil {
 		d.mu.Unlock()
 		return err
 	}
@@ -530,7 +530,7 @@ func (d *Device) writeMRP(w *ar, q pnio.WriteReq, data []byte) (handled bool, er
 		if !isInterface(q.Slot, q.Subslot) {
 			return true, errInvalidIndex
 		}
-		return true, d.writeMRPCheck(w, st, data)
+		return true, d.writeMRPCheck(w, q, st, data)
 	default:
 	}
 	blk, err := oneBlock(data)
@@ -551,7 +551,7 @@ func (d *Device) writeMRP(w *ar, q pnio.WriteReq, data []byte) (handled bool, er
 		defer d.mrpMu.Unlock()
 		d.mu.Lock()
 		defer d.mu.Unlock()
-		if err := w.live(); err != nil {
+		if err := d.holds(w, q.Slot, q.Subslot); err != nil {
 			return true, err
 		}
 		if !d.isRingPort(q.Subslot) || p.Domain != st.cfg.Domain {
@@ -573,7 +573,7 @@ func (d *Device) writeMRP(w *ar, q pnio.WriteReq, data []byte) (handled bool, er
 	d.mrpMu.Lock()
 	defer d.mrpMu.Unlock()
 	d.mu.Lock()
-	if err := w.live(); err != nil {
+	if err := d.holds(w, q.Slot, q.Subslot); err != nil {
 		d.mu.Unlock()
 		return true, err
 	}

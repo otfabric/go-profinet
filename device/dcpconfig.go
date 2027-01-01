@@ -72,7 +72,7 @@ func (s station) SetDHCP(p dcp.DHCPParameter, permanent bool) dcp.BlockError {
 	var code dcp.BlockError
 	if permanent {
 		// A refused Set leaves the stored options as they were.
-		code = d.persistSet(func(st *persisted) error {
+		code = d.persistSet(nil, func(st *persisted) error {
 			st.DHCP = setDHCP(st.DHCP, p)
 			// What the device starts with has to fit too: an option set for
 			// now only may be smaller than the stored one it hides.
