@@ -236,6 +236,25 @@ func TestResetWaitsForTheStore(t *testing.T) {
 	}
 }
 
+// TestNoStoreAfterTheDeadline: a store that becomes free as the Set's
+// deadline passes is not taken: the Set was answered as not carried out.
+func TestNoStoreAfterTheDeadline(t *testing.T) {
+	d := storeDevice(t, &scriptStore{}, time.Minute)
+	past := make(chan struct{})
+	close(past)
+	for range 64 {
+		d.storeMu.Lock()
+		d.storeFreed = make(chan struct{})
+		close(d.storeFreed)
+		got := d.awaitStoreLocked(past)
+		d.storeFreed = nil
+		d.storeMu.Unlock()
+		if got {
+			t.Fatal("the store was taken after the deadline")
+		}
+	}
+}
+
 // TestPortWriteAfterAHandover: a write admitted while nobody owned the
 // submodule changes nothing once another controller took it; a supervisor
 // may write it, and so may its owner.

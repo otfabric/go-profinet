@@ -411,19 +411,24 @@ func (d *Device) storeBusyLocked() bool {
 }
 
 // awaitStoreLocked waits until the store may have become free, or end
-// closes (false). Called with storeMu held, which it releases meanwhile.
+// closes (false, also when both happened: the Set that waited was answered
+// by then). Called with storeMu held, which it releases meanwhile.
 func (d *Device) awaitStoreLocked(end <-chan struct{}) bool {
 	if d.storeFreed == nil {
 		d.storeFreed = make(chan struct{})
 	}
 	freed := d.storeFreed
 	d.storeMu.Unlock()
-	defer d.storeMu.Lock()
 	select {
 	case <-freed:
-		return true
+	case <-end:
+	}
+	d.storeMu.Lock()
+	select {
 	case <-end:
 		return false
+	default:
+		return true
 	}
 }
 
