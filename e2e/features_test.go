@@ -372,10 +372,12 @@ func TestManyDevices(t *testing.T) {
 func TestRecovery(t *testing.T) {
 	e := newEnv(t, 8)
 	var states atomic.Int32
+	changes := newStateLog()
 	dev, dn := e.device("dut", "192.168.0.10", testModel(), nil)
 	ctrl, _ := e.controller("192.168.0.1")
 	cd, err := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: expiryHold, WatchdogFactor: expiryHold, StationName: "dut", Model: testModel(), ReconnectMax: 300 * time.Millisecond,
-		OnState: func(_, to controller.State, _ error) {
+		OnState: func(from, to controller.State, err error) {
+			changes.add(from, to, err)
 			if to == controller.StateRunning {
 				states.Add(1)
 			}
@@ -391,14 +393,16 @@ func TestRecovery(t *testing.T) {
 		return len(ars) == 1 && ars[0].State == device.ARStateData && cd.Stats().Consumer.Received > 0
 	})
 	// Link down: both watchdogs expire.
+	changes.reset()
 	dn.ep.SetLinkUp(false)
-	waitState(t, cd, controller.StateOffline, 5*time.Second)
+	_ = changes.wait(t, controller.StateOffline, 5*time.Second)
 	eventually(t, 5*time.Second, "device abort", func() bool { return len(dev.ARs()) == 0 })
 	dn.ep.SetLinkUp(true)
 	waitState(t, cd, controller.StateRunning, 10*time.Second)
 	// Device restart: a new device instance on the same port.
+	changes.reset()
 	_ = dev.Close()
-	waitState(t, cd, controller.StateOffline, 5*time.Second)
+	_ = changes.wait(t, controller.StateOffline, 5*time.Second)
 	dev2, err := device.New(device.Config{Model: testModel(), Mux: dn.mux, StationName: "dut", IP: suite("192.168.0.10"),
 		ListenPacket: dn.stack.ListenPacket, NoResponseDelay: true})
 	if err != nil {
@@ -437,10 +441,12 @@ func (h slowHandler) PrmEnd(ctx context.Context, _ device.ARInfo) error {
 
 func TestActivityTimeout(t *testing.T) {
 	e := newEnv(t, 9)
+	changes := newStateLog()
 	dev, _ := e.device("dut", "192.168.0.10", testModel(), slowHandler{delay: 5 * time.Second})
 	ctrl, _ := e.controller("192.168.0.1")
-	cd, _ := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), ActivityTimeout: 300 * time.Millisecond, ReconnectMin: time.Hour})
-	waitState(t, cd, controller.StateWaitAppReady, 5*time.Second)
+	cd, _ := ctrl.AddDevice(controller.DeviceConfig{DataHoldFactor: stallHold, WatchdogFactor: stallHold, StationName: "dut", Model: testModel(), ActivityTimeout: 300 * time.Millisecond, ReconnectMin: time.Hour,
+		OnState: changes.add})
+	_ = changes.wait(t, controller.StateWaitAppReady, 5*time.Second)
 	waitState(t, cd, controller.StateOffline, 5*time.Second)
 	eventually(t, 3*time.Second, "device abort", func() bool { return len(dev.ARs()) == 0 })
 }

@@ -19,19 +19,21 @@ func TestFirstOutputDelayHook(t *testing.T) {
 	const delay = 400 * time.Millisecond
 	hook.ControllerFirstOutputDelay(c, delay)
 	n.device(devIP)
+	// Taken before the startup: the delay starts later, so a stall cannot
+	// make it look shorter than it was.
+	start := time.Now()
 	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), ReconnectMin: time.Hour, DataHoldFactor: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cd.Close() })
 	waitState(t, cd, StateRunning, 10*time.Second)
-	running := time.Now()
-	if s := cd.Stats().Provider.Sent; s != 0 {
+	if s := cd.Stats().Provider.Sent; s != 0 && time.Since(start) < delay {
 		t.Fatalf("%d output frames before the delay", s)
 	}
 	eventually(t, 5*time.Second, "an output frame after the delay", func() bool { return cd.Stats().Provider.Sent > 0 })
-	if d := time.Since(running); d < delay-50*time.Millisecond {
-		t.Fatalf("first output frame %v after Running, want about %v", d, delay)
+	if d := time.Since(start); d < delay {
+		t.Fatalf("first output frame %v after the start, want at least %v", d, delay)
 	}
 	eventually(t, 5*time.Second, "an input frame", func() bool { return cd.Stats().Consumer.Received > 0 })
 	time.Sleep(200 * time.Millisecond)
@@ -70,15 +72,15 @@ func TestFirstOutputBeyondActivityTimeout(t *testing.T) {
 	c, _ := n.controller()
 	hook.ControllerFirstOutputDelay(c, time.Hour)
 	n.device(devIP)
+	start := time.Now() // before the startup, as above
 	cd, err := c.AddDevice(DeviceConfig{StationName: "dut", Model: testModel(), ReconnectMin: time.Hour, DataHoldFactor: 100, ActivityTimeout: 500 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = cd.Close() })
 	waitState(t, cd, StateRunning, 10*time.Second)
-	start := time.Now()
 	err = waitErr(t, cd)
-	if d := time.Since(start); d < 400*time.Millisecond || !strings.Contains(fmt.Sprint(err), "CF 81 FD 06") {
+	if d := time.Since(start); d < 500*time.Millisecond || !strings.Contains(fmt.Sprint(err), "CF 81 FD 06") {
 		t.Fatalf("after %v: %v", d, err)
 	}
 	if s := cd.Stats().Provider.Sent; s != 0 {

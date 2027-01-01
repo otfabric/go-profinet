@@ -4,6 +4,7 @@ package controller
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,9 @@ func TestReleasedAlarmWhileParameterizing(t *testing.T) {
 	c, cn := n.controller()
 	f := n.fake("fake")
 	plugs := make(chan pnio.ControlBlock, 64)
+	// The device answers no Write before the alarms can start, so that the
+	// parameterization cannot end first.
+	begin := make(chan struct{})
 	f.set(func(f *fakeDev) {
 		f.control = func(cb pnio.ControlBlock) pnio.Status {
 			if cb.Type == pnio.BlockPrmEndPlugReq {
@@ -31,6 +35,7 @@ func TestReleasedAlarmWhileParameterizing(t *testing.T) {
 			if op != pnio.OpWrite {
 				return nil
 			}
+			<-begin
 			blk, _, err := pnio.ReadBlock(blocks)
 			if err != nil {
 				return nil
@@ -52,6 +57,8 @@ func TestReleasedAlarmWhileParameterizing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = cd.Close() }()
+	start := sync.OnceFunc(func() { close(begin) })
+	defer start()
 	req := <-f.requests
 	waitState(t, cd, StateParameterizing, 5*time.Second)
 	ep, err := f.am.Open(alarm.EndpointConfig{LocalRef: 0x77, RemoteRef: req.AlarmCR.LocalAlarmReference, RemoteMAC: cn.mux.HardwareAddr(), Timeout: time.Second, Retries: 3})
@@ -59,6 +66,7 @@ func TestReleasedAlarmWhileParameterizing(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ep.Close()
+	start()
 	for i := range 20 {
 		note := pnio.AlarmNotification{Type: pnio.AlarmReleased, Slot: 1, Subslot: 1, ModuleIdentNumber: 0x10, SubmoduleIdentNumber: 0x11, Specifier: uint16(i) & pnio.AlarmSpecSeqMask}
 		if err := ep.Send(context.Background(), note.Append(nil)); err != nil {

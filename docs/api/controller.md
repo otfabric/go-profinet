@@ -501,7 +501,7 @@ Stats returns the counters of the device and of its current AR.
 func (d *Device) WaitState(ctx context.Context, s State) error
 ```
 
-WaitState waits until the device is in state s.
+WaitState waits until the device is in state s. A state that ends by itself (StateParameterizing, StateOffline before a reconnect) can pass before the caller runs, and WaitState then waits for the next time; DeviceConfig.OnState receives every change.
 
 #### func (Device) WriteMultiple
 
