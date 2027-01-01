@@ -24,7 +24,8 @@ row says otherwise ([ERRORS.md](ERRORS.md)).
 | RPC message | 64 KiB, 256 fragments | `MaxMessage` | client: the call fails; server: rejected | `rpc/rpc_more_test.go` |
 | RPC activities a server knows | 64 | `ServerOptions.MaxActivities` | an idle one, of the source that has most (an IPv4 address or an IPv6 /64, whose hosts count as one), gives way, which forged addresses defeat; with none idle the call is rejected (server too busy) | `rpc` `TestEvictionIsPerPeer`, `activity_limit_test.go` |
 | RPC handlers at a time | 8; a device lets 6 run application code, one per source | `ServerOptions.Workers` | waits, at most `HandlerTimeout` (30 s), then server too busy | `rpc/server_guard_test.go`, `device` `TestApplicationBudget` |
-| RPC answers of the receiver being sent | 32 | no | not sent; the peer repeats its request | `rpc/reply_test.go` |
+| RPC answers of the receiver being sent | 32, of which 8 to one source (an IPv4 address or an IPv6 /64) | no | not sent; the peer repeats its request. Forged addresses can take all 32 | `rpc/reply_test.go` |
+| A factory reset that waits for a change being saved | the rest of the Set's deadline (`Policy.SetTimeout`, 2 s) | `Policy.SetTimeout` | the Set is answered "resource error"; the application has reset its data | `device` `TestResetWaitsForTheStore` |
 | ARs of a device | `Capabilities.MaxARs`, 2 when zero | the model | Connect refused, out of AR resources | `device/connect_test.go` |
 | A Connect that waits for ARs that are ending | 1 s | no | refused, out of AR resources or state conflict | `device/reconnect_test.go` |
 | Alarms received and not yet handled, per alarm endpoint | 32 | no | not acknowledged; the peer repeats | `alarm` `TestSlowApplication` |

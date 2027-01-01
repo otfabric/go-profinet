@@ -424,7 +424,11 @@ type Device struct {
 	// loaded it), storeErr why it was not used. storeSaving is the
 	// reservation of the change being saved, storeFenced is set while a
 	// failed save left the store uncertain, storeRunning counts the calls
-	// of the store still running (abandoned ones included).
+	// of the store still running (abandoned ones included). storeFreed,
+	// when somebody waits for the store, is closed once it may be free;
+	// storeClosed is set by Close: no change is saved any more.
+	// storeRetrying is set while the goroutine runs that restores an
+	// uncertain store, first after storeRetry.
 
 	// mu guards the station state and the ARs.
 
@@ -595,6 +599,8 @@ Close returns within Config.CloseTimeout plus one second, every wait derived fro
   - In the second after, it stops the device's own components and goroutines, whose work is the library's and bounded by its own timeouts (an AR's teardown, an RPC worker that returns once the callback it ran is abandoned, a timer), and the observations, security events and log entries still queued reach the application and the Logger. The ordinary observations and the security events (Config.Events) are closed together, so that a blocked Metrics or StateChanged does not take the time of Events, nor the reverse.
 
 A callback it abandoned, and an observation or Logger call still in progress (counted as abandoned), are the only code of the device that may still run when it returns, and what a callback returns changes nothing. Should library work overrun the end time, Close returns nonetheless and that work ends on its own goroutine.
+
+A change that Config.Store is saving ends within the first bound as well, with the application's decision about it, new ones are refused, and a store left uncertain is restored (StoreStats.Uncertain), unless Close is called from a callback.
 
 Close may be called from a Handler method or another callback, and from a goroutine one started. It does not wait for the callback it is called from: called from a Handler method, a decision or a Store call it does not wait for that call to return, and called from an observation (StateChanged, Events, Metrics, OnOutput) it does not wait for the observations queued behind it on that callback's queue, which are dropped and counted. A callback that waits for a goroutine of its own that calls Close holds it until the bound.
 
@@ -1174,6 +1180,8 @@ type StoreStats struct {
 	// the store may hold the refused change. The next change first reads
 	// the store back, once no save runs any more, and restores the state
 	// the device runs with; until that succeeds, changes are refused.
+	// Without another change the device does so by itself: after 5 s,
+	// then at intervals that double up to a minute, and once in Close.
 	Uncertain bool
 }
 ```

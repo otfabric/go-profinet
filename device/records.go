@@ -294,20 +294,32 @@ func (a *ar) live() error {
 	return nil
 }
 
-// mayWrite decides whether an AR may write a submodule's records now: it
-// has not ended, and no other IO controller owns the submodule (a device
-// access AR may write anything).
-func (d *Device) mayWrite(a *ar, q pnio.WriteReq) error {
+// holds refuses a write of an AR that ended, or that another IO controller
+// took the submodule from since mayWrite admitted it. It is asked with
+// d.mu held, in the step that changes the state: a Connect claims its
+// submodules before it resets its ports under d.mu, so a write is either
+// undone by that reset or refused here.
+func (d *Device) holds(a *ar, slot, subslot uint16) error {
 	if err := a.live(); err != nil {
 		return err
 	}
 	if a.typ == pnio.ARTypeIOSAR {
 		return nil
 	}
-	if o := d.ownerOf(q.Slot, q.Subslot); o != nil && !owns(o, a) {
+	if o := d.ownerOf(slot, subslot); o != nil && !owns(o, a) {
 		return rwErr(pnio.RWAccessDenied)
 	}
-	if !srPrimary(a) {
+	return nil
+}
+
+// mayWrite decides whether an AR may write a submodule's records now: it
+// has not ended, and no other IO controller owns the submodule (a device
+// access AR may write anything).
+func (d *Device) mayWrite(a *ar, q pnio.WriteReq) error {
+	if err := d.holds(a, q.Slot, q.Subslot); err != nil {
+		return err
+	}
+	if a.typ != pnio.ARTypeIOSAR && !srPrimary(a) {
 		return errNotPrimary
 	}
 	return nil

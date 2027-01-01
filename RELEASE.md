@@ -26,6 +26,41 @@ section ending with a `---` line and no `---` line inside a section.
 
 ---
 
+## v0.35.2
+
+**Date:** 2027-01-01
+**Previous release:** v0.35.1
+
+## Summary
+
+Four small corrections in the device and the RPC server. No new API.
+
+## Changes
+
+### Fixed
+
+- **Device:** an address or DHCP option that the application refused could
+  stay in `Config.Store`, and be used after a restart, when the store failed
+  at that moment and no other change followed. The device now restores the
+  store by itself, after 5 s and then at intervals that double up to a
+  minute, and once in `Close`.
+- **Device:** `Close` during a DCP Set could leave a change in the store that
+  the application never decided about. `Close` now lets a change that is
+  being saved end, within `CloseTimeout`, and refuses new ones. The cases that
+  remain are in LIMITATIONS.md.
+- **Device:** a DCP ResetToFactory that came while I&M records were being saved
+  was answered "resource error" after the application had reset its data. It
+  now waits for that save within the deadline of the Set (2 s by default).
+- **Device:** a controller's write to a port, the interface or MRP that was
+  admitted while nobody owned the submodule could take effect after another
+  controller had connected and taken it. It is now refused, "access denied".
+- **RPC server:** of the 32 answers the receiver sends at a time, one source (an
+  IPv4 address or an IPv6 /64) gets at most 8, so that a peer that cannot be
+  reached leaves room for the others. Forged source addresses can still take
+  all of them.
+
+---
+
 ## v0.35.1
 
 **Date:** 2026-12-31
